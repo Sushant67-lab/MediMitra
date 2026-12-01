@@ -10,7 +10,8 @@ import {
   doc, 
   getDoc,
   getDocFromServer, 
-  setDoc
+  setDoc,
+  runTransaction
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { UserProfile, UserLocation, TriageAssessment } from '../types/medical';
@@ -198,15 +199,115 @@ async function hashPassword(password: string, salt: string, email: string): Prom
   return sha256Hex(`${salt}:${email}:${password}`);
 }
 
+export function normalizeEmailKey(email: string): string {
+  return (email || '').trim().toLowerCase().replace(/[^a-zA-Z0-9]/g, '_').slice(0, 120) || 'patient';
+}
+
+function legacyEmailUserId(email: string): string {
+  const cleanEmail = (email || '').trim().toLowerCase().replace(/[^a-zA-Z0-9]/g, '_').slice(0, 50);
+  return `user_${cleanEmail}`;
+}
+
 /**
- * Format a consistent user document ID
+ * Format a consistent user document ID (preserves sequential user_000001 IDs when already assigned)
  */
 export function sanitizeUserId(email: string, rawUid?: string): string {
-  if (rawUid && rawUid.length > 0 && /^[a-zA-Z0-9_-]+$/.test(rawUid)) {
+  if (rawUid && rawUid.length > 0 && rawUid !== 'user-default' && /^[a-zA-Z0-9_-]+$/.test(rawUid)) {
     return rawUid;
   }
-  const cleanEmail = email.toLowerCase().replace(/[^a-zA-Z0-9]/g, '_').slice(0, 50);
-  return `user_${cleanEmail}`;
+  return legacyEmailUserId(email);
+}
+
+async function registerUserEmailIndex(cleanEmail: string, userId: string): Promise<void> {
+  if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail === 'patient@medimitra.local') return;
+  const emailKey = normalizeEmailKey(cleanEmail);
+  const indexRef = doc(db, 'user_email_index', emailKey);
+  const now = new Date().toISOString();
+  try {
+    const existing = await getDoc(indexRef);
+    if (existing.exists()) {
+      const existingUserId = String(existing.data()?.userId || '');
+      if (existingUserId === userId) {
+        await setDoc(indexRef, { emailKey, userId, updatedAt: now }, { merge: true });
+      }
+      return;
+    }
+    await setDoc(indexRef, {
+      emailKey,
+      userId,
+      createdAt: now,
+      updatedAt: now
+    });
+  } catch {
+    // Non-fatal index sync fallback
+  }
+}
+
+async function resolveExistingUserIdByEmail(cleanEmail: string, preferServer: boolean = false): Promise<string | null> {
+  const normalized = (cleanEmail || '').trim().toLowerCase();
+  if (!normalized || !normalized.includes('@') || normalized === 'patient@medimitra.local') {
+    return null;
+  }
+
+  const emailKey = normalizeEmailKey(normalized);
+  try {
+    const indexRef = doc(db, 'user_email_index', emailKey);
+    const indexSnap = preferServer
+      ? await getDocFromServer(indexRef).catch(() => getDoc(indexRef))
+      : await getDoc(indexRef);
+    if (indexSnap.exists()) {
+      const indexedUserId = String(indexSnap.data()?.userId || '').trim();
+      if (indexedUserId && /^[a-zA-Z0-9_-]{1,128}$/.test(indexedUserId)) {
+        return indexedUserId;
+      }
+    }
+  } catch {
+    // Fall through to legacy lookup
+  }
+
+  const legacyId = legacyEmailUserId(normalized);
+  try {
+    const legacyRef = doc(db, 'users', legacyId);
+    const legacySnap = preferServer
+      ? await getDocFromServer(legacyRef).catch(() => getDoc(legacyRef))
+      : await getDoc(legacyRef);
+    if (legacySnap.exists()) {
+      void registerUserEmailIndex(normalized, legacyId);
+      return legacyId;
+    }
+  } catch {
+    // Not found or offline
+  }
+
+  return null;
+}
+
+async function allocateNextSequentialUserId(cleanEmail: string): Promise<{ userId: string; sequenceNumber: number }> {
+  const counterRef = doc(db, 'counters', 'users_sequence');
+  const now = new Date().toISOString();
+
+  try {
+    const sequenceNumber = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(counterRef);
+      const current = snap.exists() ? Number(snap.data()?.lastNumber || 0) : 0;
+      const next = Number.isFinite(current) && current >= 0 ? Math.floor(current) + 1 : 1;
+      tx.set(counterRef, {
+        lastNumber: next,
+        updatedAt: now
+      });
+      return next;
+    });
+
+    const userId = `user_${String(sequenceNumber).padStart(6, '0')}`;
+    await registerUserEmailIndex(cleanEmail, userId);
+    return { userId, sequenceNumber };
+  } catch {
+    const fallbackNum = Date.now();
+    const rand = Math.random().toString(36).slice(2, 6);
+    const userId = `user_${fallbackNum}_${rand}`;
+    await registerUserEmailIndex(cleanEmail, userId);
+    return { userId, sequenceNumber: fallbackNum };
+  }
 }
 
 export function sanitizeUserLocation(loc: UserLocation | null | undefined): UserLocation | null {
@@ -243,7 +344,7 @@ function getLocalLocationKey(email: string): string {
 }
 
 /**
- * Save user's tracked original location keyed by their email ID in Firestore (/users/{emailUserId} & /users/{profile.id})
+ * Save user's tracked original location keyed by their email ID in Firestore (/users/{userId})
  */
 export async function saveUserLocationByEmail(
   email: string,
@@ -262,30 +363,37 @@ export async function saveUserLocationByEmail(
     // Non-fatal localStorage fallback
   }
 
-  const emailDocId = sanitizeUserId(cleanEmail);
   const cleanName = (profile?.name?.trim() || 'Patient').slice(0, 100);
   const now = new Date().toISOString();
 
-  const targets = [emailDocId];
-  if (profile?.id && /^[a-zA-Z0-9_-]{1,128}$/.test(profile.id) && profile.id !== emailDocId) {
-    targets.push(profile.id);
+  let targetDocId =
+    profile?.id && profile.id !== 'user-default' && /^[a-zA-Z0-9_-]{1,128}$/.test(profile.id)
+      ? profile.id
+      : await resolveExistingUserIdByEmail(cleanEmail);
+
+  let sequenceNumber: number | undefined;
+  if (!targetDocId) {
+    const allocated = await allocateNextSequentialUserId(cleanEmail);
+    targetDocId = allocated.userId;
+    sequenceNumber = allocated.sequenceNumber;
   }
 
-  await Promise.allSettled(
-    targets.map((docId) =>
-      setDoc(
-        doc(db, 'users', docId),
-        {
-          id: docId,
-          name: cleanName,
-          email: cleanEmail,
-          location: sanitized,
-          updatedAt: now
-        },
-        { merge: true }
-      )
-    )
-  );
+  try {
+    await setDoc(
+      doc(db, 'users', targetDocId),
+      {
+        id: targetDocId,
+        ...(sequenceNumber ? { sequenceNumber } : {}),
+        name: cleanName,
+        email: cleanEmail,
+        location: sanitized,
+        updatedAt: now
+      },
+      { merge: true }
+    );
+  } catch {
+    // Non-fatal location sync fallback
+  }
 
   return sanitized;
 }
@@ -303,9 +411,20 @@ export async function getUserLocationByEmail(
   }
 
   const candidates: UserLocation[] = [];
-  const docIds = [sanitizeUserId(cleanEmail)];
-  if (profileId && /^[a-zA-Z0-9_-]{1,128}$/.test(profileId) && profileId !== docIds[0]) {
+  const docIds: string[] = [];
+
+  if (profileId && profileId !== 'user-default' && /^[a-zA-Z0-9_-]{1,128}$/.test(profileId)) {
     docIds.push(profileId);
+  }
+
+  const resolvedId = await resolveExistingUserIdByEmail(cleanEmail);
+  if (resolvedId && !docIds.includes(resolvedId)) {
+    docIds.push(resolvedId);
+  }
+
+  const legacyId = legacyEmailUserId(cleanEmail);
+  if (!docIds.includes(legacyId)) {
+    docIds.push(legacyId);
   }
 
   await Promise.allSettled(
@@ -343,15 +462,26 @@ export async function getUserLocationByEmail(
  * Save / Update patient profile directly into Firestore database /users/{userId}
  */
 export async function saveUserProfileToFirestore(profile: UserProfile): Promise<{ success: boolean; id: string }> {
-  const userId = sanitizeUserId(profile.email || 'patient@medimitra.local', profile.id);
+  const cleanEmail = (profile.email?.trim().toLowerCase() || 'patient@medimitra.local').slice(0, 150);
+  let userId =
+    profile.id && profile.id !== 'user-default' && /^[a-zA-Z0-9_-]{1,128}$/.test(profile.id)
+      ? profile.id
+      : await resolveExistingUserIdByEmail(cleanEmail);
+
+  let sequenceNumber: number | undefined;
+  if (!userId) {
+    const allocated = await allocateNextSequentialUserId(cleanEmail);
+    userId = allocated.userId;
+    sequenceNumber = allocated.sequenceNumber;
+  }
 
   try {
     const userDocRef = doc(db, 'users', userId);
     const cleanName = (profile.name?.trim() || 'Patient').slice(0, 100);
-    const cleanEmail = (profile.email?.trim().toLowerCase() || 'patient@medimitra.local').slice(0, 150);
     const cleanLocation = sanitizeUserLocation(profile.location);
     const profilePayload: Record<string, any> = {
       id: userId,
+      ...(sequenceNumber ? { sequenceNumber } : {}),
       name: cleanName,
       email: cleanEmail,
       age: Number(profile.age) || 30,
@@ -396,9 +526,7 @@ export async function authenticateWithEmail(
     throw new Error('Password must be at least 6 characters.');
   }
 
-  const userId = sanitizeUserId(cleanEmail);
-  const userDocPath = `users/${userId}`;
-  const userDocRef = doc(db, 'users', userId);
+  const existingUserId = await resolveExistingUserIdByEmail(cleanEmail, true);
   const ageMap: Record<string, number> = {
     child: 7,
     teen: 15,
@@ -406,22 +534,26 @@ export async function authenticateWithEmail(
     senior: 65
   };
 
-  let existingSnap;
-  try {
-    existingSnap = await getDocFromServer(userDocRef);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
-      handleFirestoreError(err, OperationType.GET, userDocPath);
+  let existingSnap = null;
+  if (existingUserId) {
+    const existingRef = doc(db, 'users', existingUserId);
+    try {
+      existingSnap = await getDocFromServer(existingRef);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+        handleFirestoreError(err, OperationType.GET, `users/${existingUserId}`);
+      }
+      throw new Error('Unable to reach the database to verify your email. Please check your internet connection and try again.');
     }
-    throw new Error('Unable to reach the database to verify your email. Please check your internet connection and try again.');
   }
 
   const isOperator = await verifyEsp32OperatorCredentials(cleanEmail, password);
 
   if (mode === 'signin') {
-    if (!existingSnap.exists()) {
+    if (!existingUserId || !existingSnap || !existingSnap.exists()) {
       if (isOperator) {
+        const { userId, sequenceNumber } = await allocateNextSequentialUserId(cleanEmail);
         const salt = generateSaltHex();
         const passwordHash = await hashPassword(password, salt, cleanEmail);
         const now = new Date().toISOString();
@@ -435,8 +567,9 @@ export async function authenticateWithEmail(
           isPregnantOrNursing: Boolean(profileDetails.isPregnantOrNursing)
         };
         try {
-          await setDoc(userDocRef, {
+          await setDoc(doc(db, 'users', userId), {
             ...opProfile,
+            sequenceNumber,
             accountCreated: true,
             authProvider: 'email',
             passwordHash,
@@ -453,6 +586,9 @@ export async function authenticateWithEmail(
       throw new Error('No registered account found for this email in the database. Please create an account (Sign Up) first.');
     }
 
+    const userId = existingUserId;
+    const userDocPath = `users/${userId}`;
+    const userDocRef = doc(db, 'users', userId);
     const dbUser = existingSnap.data() as Record<string, any>;
     const dbEmail = String(dbUser.email || '').trim().toLowerCase();
     if (!dbEmail || dbEmail !== cleanEmail) {
@@ -509,7 +645,7 @@ export async function authenticateWithEmail(
   }
 
   // mode === 'signup'
-  if (existingSnap.exists()) {
+  if (existingSnap && existingSnap.exists()) {
     const existingData = existingSnap.data() as Record<string, any>;
     if (String(existingData?.email || '').trim().toLowerCase() === cleanEmail) {
       throw new Error('An account with this email already exists in the database. Please sign in instead.');
@@ -520,6 +656,11 @@ export async function authenticateWithEmail(
   if (!cleanName) {
     throw new Error('Please enter the patient name before creating an account.');
   }
+
+  // Allocate sequential one-by-one user ID (user_000001, user_000002, ...) instead of alphabetical order
+  const { userId, sequenceNumber } = await allocateNextSequentialUserId(cleanEmail);
+  const userDocPath = `users/${userId}`;
+  const userDocRef = doc(db, 'users', userId);
 
   const salt = generateSaltHex();
   const passwordHash = await hashPassword(password, salt, cleanEmail);
@@ -538,6 +679,7 @@ export async function authenticateWithEmail(
   try {
     await setDoc(userDocRef, {
       ...userProfile,
+      sequenceNumber,
       accountCreated: true,
       authProvider: 'email',
       passwordHash,
@@ -555,6 +697,7 @@ export async function authenticateWithEmail(
 
 /**
  * Sign In with Google Popup and verify/sync profile in Firebase database
+ * New Google users are also added sequentially one by one (user_000001, user_000002, ...).
  */
 export async function authenticateWithGoogle(
   profileDetails: {
@@ -570,7 +713,41 @@ export async function authenticateWithGoogle(
     throw new Error('Google account did not provide a verified email address.');
   }
 
-  const userId = sanitizeUserId(cleanEmail, user.uid);
+  let userId = await resolveExistingUserIdByEmail(cleanEmail, true);
+  let existingData: Record<string, any> | null = null;
+  let sequenceNumber: number | undefined;
+
+  // Secondary check for legacy Google UID documents
+  if (!userId && user.uid && /^[a-zA-Z0-9_-]{1,128}$/.test(user.uid)) {
+    try {
+      const uidSnap = await getDoc(doc(db, 'users', user.uid));
+      if (uidSnap.exists()) {
+        userId = user.uid;
+        existingData = uidSnap.data() as Record<string, any>;
+        void registerUserEmailIndex(cleanEmail, userId);
+      }
+    } catch {
+      // Fall through to sequential allocation
+    }
+  }
+
+  if (userId && !existingData) {
+    try {
+      const snap = await getDoc(doc(db, 'users', userId));
+      if (snap.exists()) {
+        existingData = snap.data() as Record<string, any>;
+      }
+    } catch {
+      // Graceful fallback
+    }
+  }
+
+  if (!userId) {
+    const allocated = await allocateNextSequentialUserId(cleanEmail);
+    userId = allocated.userId;
+    sequenceNumber = allocated.sequenceNumber;
+  }
+
   const userDocRef = doc(db, 'users', userId);
 
   const ageMap: Record<string, number> = {
@@ -579,16 +756,6 @@ export async function authenticateWithGoogle(
     adult: 30,
     senior: 65
   };
-
-  let existingData: Record<string, any> | null = null;
-  try {
-    const snap = await getDoc(userDocRef);
-    if (snap.exists()) {
-      existingData = snap.data() as Record<string, any>;
-    }
-  } catch {
-    // Graceful fallback
-  }
 
   const resolvedCategory = (existingData?.ageCategory as UserProfile['ageCategory']) || profileDetails.ageCategory || 'adult';
   const resolvedSex = (existingData?.sex as UserProfile['sex']) || profileDetails.sex || 'female';
@@ -610,6 +777,8 @@ export async function authenticateWithGoogle(
   try {
     await setDoc(userDocRef, {
       ...profile,
+      ...(sequenceNumber ? { sequenceNumber } : {}),
+      authUid: user.uid,
       accountCreated: true,
       authProvider: 'google',
       updatedAt: now,

@@ -839,7 +839,13 @@ app.post('/api/device/heartbeat', authenticateDevice, async (req: Request, res: 
     const rawDevId = String(req.body?.deviceId || 'ESP32_MEDIMITRA_01').trim();
     const deviceId = SAFE_ID_REGEX.test(rawDevId) ? rawDevId : 'ESP32_MEDIMITRA_01';
     const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
-    const now = new Date().toISOString();
+    const nowDate = new Date();
+    const nowMs = nowDate.getTime();
+    const now = nowDate.toISOString();
+
+    const prevDev = ledger.devices[deviceId];
+    const prevHbMs = prevDev?.lastHeartbeat ? Date.parse(prevDev.lastHeartbeat) : 0;
+    const cameOnlineNow = !prevDev || prevDev.status !== 'ONLINE' || !Number.isFinite(prevHbMs) || nowMs - prevHbMs > 35000;
 
     const devStatus: ServerDeviceStatus = {
       deviceId,
@@ -872,6 +878,42 @@ app.post('/api/device/heartbeat', authenticateDevice, async (req: Request, res: 
         servoDispenseAngle: 45,
         servoHoldTimeMs: 300
       }, { merge: true });
+
+      if (cameOnlineNow) {
+        const logId = `online_${deviceId}_${nowMs}`;
+        const formattedDate = nowDate.toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          timeZone: 'Asia/Kolkata'
+        }).slice(0, 32);
+        const formattedTime = nowDate.toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: true,
+          timeZone: 'Asia/Kolkata'
+        }).slice(0, 32);
+        const rssiVal =
+          typeof devStatus.wifiRssi === 'number' && devStatus.wifiRssi >= -150 && devStatus.wifiRssi <= 0
+            ? Math.round(devStatus.wifiRssi)
+            : undefined;
+
+        await setDoc(doc(db, 'esp32_online_logs', logId), {
+          logId,
+          deviceId,
+          deviceName: devStatus.deviceName,
+          status: 'ONLINE',
+          onlineAt: now,
+          date: formattedDate,
+          time: formattedTime,
+          dateTime: `${formattedDate}, ${formattedTime}`.slice(0, 64),
+          ...(devStatus.ipAddress ? { ipAddress: devStatus.ipAddress } : {}),
+          ...(devStatus.wifiSsid ? { wifiSsid: devStatus.wifiSsid } : {}),
+          ...(rssiVal !== undefined ? { wifiRssi: rssiVal } : {}),
+          source: 'server_heartbeat'
+        });
+      }
     } catch {
       // Non-fatal if Firebase sync unavailable
     }

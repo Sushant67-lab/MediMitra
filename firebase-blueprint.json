@@ -6,6 +6,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
+        "sequenceNumber": { "type": "number" },
         "name": { "type": "string", "maxLength": 100 },
         "email": { "type": "string", "maxLength": 150 },
         "age": { "type": "number" },
@@ -14,6 +15,7 @@
         "isPregnantOrNursing": { "type": "boolean" },
         "accountCreated": { "type": "boolean" },
         "authProvider": { "type": "string", "enum": ["email", "google"] },
+        "authUid": { "type": "string", "maxLength": 128 },
         "passwordHash": { "type": "string", "maxLength": 128 },
         "passwordSalt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string" },
@@ -179,16 +181,66 @@
         "servoHoldTimeMs": { "type": "number" }
       },
       "required": ["deviceId", "deviceName", "status"]
+    },
+    "CounterDoc": {
+      "title": "CounterDoc",
+      "description": "Sequential monotonic counter for one-by-one document numbering",
+      "type": "object",
+      "properties": {
+        "lastNumber": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["lastNumber", "updatedAt"]
+    },
+    "UserEmailIndex": {
+      "title": "UserEmailIndex",
+      "description": "Lookup index mapping normalized email key to sequential user document ID",
+      "type": "object",
+      "properties": {
+        "emailKey": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["emailKey", "userId", "updatedAt"]
+    },
+    "Esp32OnlineLog": {
+      "title": "Esp32OnlineLog",
+      "description": "Timestamped audit log recording when the ESP32 hardware dispenser comes online with date and time",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["ONLINE"] },
+        "onlineAt": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 32 },
+        "time": { "type": "string", "maxLength": 32 },
+        "dateTime": { "type": "string", "maxLength": 64 },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "wifiSsid": { "type": "string", "maxLength": 64 },
+        "wifiRssi": { "type": "number" },
+        "source": { "type": "string", "enum": ["esp32_firmware", "server_heartbeat", "app_monitor"] }
+      },
+      "required": ["logId", "deviceId", "deviceName", "status", "onlineAt", "date", "time", "dateTime", "source"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserProfile",
-      "description": "Private profile document for each authenticated patient"
+      "description": "Private profile document for each authenticated patient, added sequentially one by one"
     },
     "/users/{userId}/records/{recordId}": {
       "schema": "MedicalRecord",
       "description": "Health checkup history and medical assessments for a patient"
+    },
+    "/counters/{counterId}": {
+      "schema": "CounterDoc",
+      "description": "Monotonic sequence counters for sequential document IDs"
+    },
+    "/user_email_index/{emailKey}": {
+      "schema": "UserEmailIndex",
+      "description": "Direct email-to-userId lookup index preserving sequential user document order"
     },
     "/payment_transactions/{transactionId}": {
       "schema": "PaymentTransaction",
@@ -213,6 +265,10 @@
     "/devices/{deviceId}": {
       "schema": "DeviceRegistry",
       "description": "ESP32 dispenser unit metadata, heartbeat, and calibration"
+    },
+    "/esp32_online_logs/{logId}": {
+      "schema": "Esp32OnlineLog",
+      "description": "Chronological log of every ESP32 online connection with date and time"
     }
   }
 }

@@ -28,6 +28,7 @@
 #include <DNSServer.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include <time.h>
 
 // -----------------------------------------------------------------------------------------
 // 1. CODE INPUTS FOR YOUR WI-FI OR 2.4 GHz MOBILE HOTSPOT (EDIT THESE TWO LINES!)
@@ -287,6 +288,71 @@ void startHotspotSetupPortal() {
   setBlueLedOff();
 }
 
+void logEsp32OnlineSession() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo, 1200)) {
+    return; // App monitor / server heartbeat will still log if NTP is not yet ready
+  }
+
+  time_t nowEpoch = time(nullptr);
+  if (nowEpoch < 1700000000L) return;
+
+  char dateBuf[32];
+  char timeBuf[32];
+  char isoBuf[40];
+  strftime(dateBuf, sizeof(dateBuf), "%d %b %Y", &timeinfo);
+  strftime(timeBuf, sizeof(timeBuf), "%I:%M:%S %p", &timeinfo);
+
+  time_t utcEpoch = nowEpoch - 19800L; // Convert IST back to UTC for ISO string
+  struct tm utcTm;
+  gmtime_r(&utcEpoch, &utcTm);
+  strftime(isoBuf, sizeof(isoBuf), "%Y-%m-%dT%H:%M:%SZ", &utcTm);
+
+  String logId = "online_" + String(DEVICE_ID) + "_" + String((unsigned long)nowEpoch) + "000";
+  String dateTimeStr = String(dateBuf) + ", " + String(timeBuf);
+
+  int rssiVal = WiFi.RSSI();
+  if (rssiVal > 0) rssiVal = 0;
+  if (rssiVal < -150) rssiVal = -150;
+
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();
+  secureClient.setTimeout(15);
+  HTTPClient http;
+  http.setConnectTimeout(10000);
+  http.setTimeout(12000);
+  http.setReuse(false);
+
+  String url = "https://firestore.googleapis.com/v1/projects/" + String(FIREBASE_PROJECT_ID) + "/databases/" + String(FIRESTORE_DB_ID) + "/documents/esp32_online_logs?documentId=" + logId + "&key=" + String(FIREBASE_API_KEY);
+  if (!http.begin(secureClient, url)) return;
+  http.addHeader("Content-Type", "application/json");
+
+  #if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+  #else
+    StaticJsonDocument<1024> doc;
+  #endif
+  doc["fields"]["logId"]["stringValue"] = logId;
+  doc["fields"]["deviceId"]["stringValue"] = DEVICE_ID;
+  doc["fields"]["deviceName"]["stringValue"] = "MediMitra Smart Dispenser Unit 1";
+  doc["fields"]["status"]["stringValue"] = "ONLINE";
+  doc["fields"]["onlineAt"]["stringValue"] = String(isoBuf);
+  doc["fields"]["date"]["stringValue"] = String(dateBuf);
+  doc["fields"]["time"]["stringValue"] = String(timeBuf);
+  doc["fields"]["dateTime"]["stringValue"] = dateTimeStr;
+  doc["fields"]["ipAddress"]["stringValue"] = WiFi.localIP().toString();
+  doc["fields"]["wifiSsid"]["stringValue"] = activeSsid;
+  doc["fields"]["wifiRssi"]["integerValue"] = String(rssiVal);
+  doc["fields"]["source"]["stringValue"] = "esp32_firmware";
+
+  String body;
+  serializeJson(doc, body);
+  http.POST(body);
+  http.end();
+}
+
 bool sendHeartbeat() {
   if (WiFi.status() != WL_CONNECTED) return false;
 
@@ -364,11 +430,15 @@ bool sendHeartbeat() {
   http.end();
 
   if (httpCode == 200) {
-    if (!cloudAppLinked) {
+    bool justCameOnline = !cloudAppLinked;
+    if (justCameOnline) {
       Serial.println("✓ Synced with MediMitra Web App (Online)! Stopping blue LED blink.");
     }
     cloudAppLinked = true;
     setBlueLedOff(); // Ensure blue LED stops blinking once connected with Web App
+    if (justCameOnline) {
+      logEsp32OnlineSession();
+    }
     return true;
   }
 
@@ -405,6 +475,7 @@ bool attemptStaConnect() {
   }
 
   if (WiFi.status() == WL_CONNECTED) {
+    configTime(19800, 0, "pool.ntp.org", "time.google.com"); // Sync IST date & time for online logs
     Serial.println("\n✓ Wi-Fi Connected!");
     Serial.print("✓ IP Address: ");
     Serial.println(WiFi.localIP());

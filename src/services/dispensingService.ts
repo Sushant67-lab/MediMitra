@@ -321,6 +321,98 @@ function parseFirestoreRestDevice(docJson: any, fallbackDeviceId: string): Dispe
   };
 }
 
+const lastOnlineStateByDevice = new Map<string, boolean>();
+const lastOnlineLogWrittenAt = new Map<string, number>();
+
+function formatOnlineDateTime(tsMs: number): {
+  onlineAt: string;
+  date: string;
+  time: string;
+  dateTime: string;
+} {
+  const safeMs = Number.isFinite(tsMs) && tsMs > 0 ? tsMs : Date.now();
+  const d = new Date(safeMs);
+  const date = d.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  }).slice(0, 32);
+  const time = d.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true
+  }).slice(0, 32);
+  return {
+    onlineAt: d.toISOString().slice(0, 64),
+    date,
+    time,
+    dateTime: `${date}, ${time}`.slice(0, 64)
+  };
+}
+
+/**
+ * Save a timestamped entry to /esp32_online_logs/{logId} whenever the ESP32 dispenser comes ONLINE.
+ * Uses heartbeat millisecond timestamp in logId so concurrent tabs never duplicate the same online event.
+ */
+export async function recordEsp32OnlineLog(
+  device: Partial<DispenserDevice>,
+  source: 'esp32_firmware' | 'server_heartbeat' | 'app_monitor' = 'app_monitor'
+): Promise<void> {
+  const rawDevId = String(device.deviceId || DEFAULT_DEVICE_ID).trim();
+  const deviceId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawDevId) ? rawDevId : DEFAULT_DEVICE_ID;
+  const hbMs = parseHeartbeatMillis(device.lastHeartbeat) || Date.now();
+
+  const lastLocalAt = lastOnlineLogWrittenAt.get(deviceId) || 0;
+  if (Date.now() - lastLocalAt < 45000) {
+    return;
+  }
+
+  try {
+    const storageKey = `medimitra_esp32_last_online_${deviceId}`;
+    const prevSavedMs = Number(localStorage.getItem(storageKey) || '0');
+    if (Number.isFinite(prevSavedMs) && (prevSavedMs === hbMs || Date.now() - prevSavedMs < 45000)) {
+      lastOnlineLogWrittenAt.set(deviceId, Date.now());
+      return;
+    }
+    localStorage.setItem(storageKey, String(hbMs));
+  } catch {
+    // Non-fatal storage fallback
+  }
+
+  lastOnlineLogWrittenAt.set(deviceId, Date.now());
+
+  const logId = `online_${deviceId}_${hbMs}`.slice(0, 128);
+  const formatted = formatOnlineDateTime(hbMs);
+  const payload: Record<string, any> = {
+    logId,
+    deviceId,
+    deviceName: String(device.deviceName || 'MediMitra Smart Dispenser Unit 1').slice(0, 100),
+    status: 'ONLINE',
+    onlineAt: formatted.onlineAt,
+    date: formatted.date,
+    time: formatted.time,
+    dateTime: formatted.dateTime,
+    source
+  };
+
+  if (device.ipAddress) {
+    payload.ipAddress = String(device.ipAddress).slice(0, 64);
+  }
+  if (device.wifiSsid) {
+    payload.wifiSsid = String(device.wifiSsid).slice(0, 64);
+  }
+  if (typeof device.wifiRssi === 'number' && Number.isFinite(device.wifiRssi) && device.wifiRssi >= -150 && device.wifiRssi <= 0) {
+    payload.wifiRssi = Math.round(device.wifiRssi);
+  }
+
+  try {
+    await setDoc(doc(db, 'esp32_online_logs', logId), payload);
+  } catch {
+    // Non-fatal log fallback (or already created by another tab/server)
+  }
+}
+
 /**
  * Subscribe in real time to ESP32 hardware Wi-Fi heartbeat in Firestore
  * Combines Firestore WebChannel onSnapshot with a 10s REST fallback poll so status
@@ -336,14 +428,24 @@ export function subscribeToDeviceStatus(
   const emitDevice = (raw: DispenserDevice | null) => {
     if (!isActive) return;
     if (!raw) {
+      lastOnlineStateByDevice.set(deviceId, false);
       onUpdate(null);
       return;
     }
+    const targetDevId = raw.deviceId || deviceId;
     const hbMs = parseHeartbeatMillis(raw.lastHeartbeat);
-    recordHeartbeatObservation(raw.deviceId || deviceId, hbMs, raw.status);
+    recordHeartbeatObservation(targetDevId, hbMs, raw.status);
+    const onlineNow = isDeviceOnlineNow({ ...raw, deviceId: targetDevId });
+    const wasOnline = lastOnlineStateByDevice.get(targetDevId);
+    lastOnlineStateByDevice.set(targetDevId, onlineNow);
+
+    if (onlineNow && wasOnline !== true) {
+      void recordEsp32OnlineLog({ ...raw, deviceId: targetDevId }, 'app_monitor');
+    }
+
     onUpdate({
       ...raw,
-      status: isDeviceOnlineNow({ ...raw, deviceId: raw.deviceId || deviceId }) ? 'ONLINE' : 'OFFLINE'
+      status: onlineNow ? 'ONLINE' : 'OFFLINE'
     });
   };
 
@@ -452,15 +554,29 @@ export async function recordDeviceHeartbeat(
   deviceId: string = DEFAULT_DEVICE_ID, 
   ipAddress?: string
 ): Promise<void> {
+  const nowIso = new Date().toISOString();
   try {
     const docRef = doc(db, 'devices', deviceId);
+    const wasOnline = lastOnlineStateByDevice.get(deviceId) === true;
     await setDoc(docRef, {
       deviceId,
       deviceName: 'MediMitra Smart Dispenser Unit 1',
       status: 'ONLINE',
-      lastHeartbeat: new Date().toISOString(),
+      lastHeartbeat: nowIso,
       ...(ipAddress ? { ipAddress } : {})
     }, { merge: true });
+    lastOnlineStateByDevice.set(deviceId, true);
+    if (!wasOnline) {
+      await recordEsp32OnlineLog(
+        {
+          deviceId,
+          deviceName: 'MediMitra Smart Dispenser Unit 1',
+          lastHeartbeat: nowIso,
+          ipAddress
+        },
+        'esp32_firmware'
+      );
+    }
   } catch {
     // Non-fatal heartbeat sync fallback
   }

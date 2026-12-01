@@ -58,7 +58,55 @@ service cloud.firestore {
       return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
              data.name is string && data.name.size() <= 100 &&
              data.email is string && data.email.size() > 0 && data.email.size() <= 150 &&
+             (!('sequenceNumber' in data) || (data.sequenceNumber is number && data.sequenceNumber >= 1)) &&
+             (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
              (!('location' in data) || isValidUserLocation(data.location));
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['lastNumber', 'updatedAt']) &&
+             data.keys().hasOnly(['lastNumber', 'updatedAt']) &&
+             data.lastNumber is number &&
+             data.lastNumber >= 1 &&
+             data.lastNumber <= 10000000 &&
+             data.updatedAt is string &&
+             data.updatedAt.size() <= 64;
+    }
+
+    function isValidUserEmailIndex(data, emailKey) {
+      return data.keys().hasAll(['emailKey', 'userId', 'updatedAt']) &&
+             data.keys().hasOnly(['emailKey', 'userId', 'createdAt', 'updatedAt']) &&
+             data.emailKey == emailKey &&
+             isValidId(data.emailKey) &&
+             isValidId(data.userId) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             data.updatedAt is string &&
+             data.updatedAt.size() <= 64;
+    }
+
+    function isValidEsp32OnlineLog(data, logId) {
+      return data.keys().hasAll([
+               'logId', 'deviceId', 'deviceName', 'status',
+               'onlineAt', 'date', 'time', 'dateTime', 'source'
+             ]) &&
+             data.keys().hasOnly([
+               'logId', 'deviceId', 'deviceName', 'status',
+               'onlineAt', 'date', 'time', 'dateTime',
+               'ipAddress', 'wifiSsid', 'wifiRssi', 'source'
+             ]) &&
+             data.logId == logId &&
+             isValidId(data.logId) &&
+             isValidId(data.deviceId) &&
+             data.deviceName is string && data.deviceName.size() > 0 && data.deviceName.size() <= 100 &&
+             data.status == 'ONLINE' &&
+             data.onlineAt is string && data.onlineAt.size() > 0 && data.onlineAt.size() <= 64 &&
+             data.date is string && data.date.size() > 0 && data.date.size() <= 32 &&
+             data.time is string && data.time.size() > 0 && data.time.size() <= 32 &&
+             data.dateTime is string && data.dateTime.size() > 0 && data.dateTime.size() <= 64 &&
+             data.source in ['esp32_firmware', 'server_heartbeat', 'app_monitor'] &&
+             (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64)) &&
+             (!('wifiSsid' in data) || (data.wifiSsid is string && data.wifiSsid.size() <= 64)) &&
+             (!('wifiRssi' in data) || (data.wifiRssi is number && data.wifiRssi >= -150 && data.wifiRssi <= 0));
     }
 
     function isValidNewPaymentTransaction(data, txId) {
@@ -269,6 +317,32 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if isValidId(deviceId);
       allow delete: if false;
+    }
+
+    // Sequential Counters (One-by-One Document Numbering)
+    match /counters/{counterId} {
+      allow get: if isValidId(counterId);
+      allow list: if false;
+      allow create: if isValidId(counterId) && isValidCounter(incoming()) && incoming().lastNumber == 1;
+      allow update: if isValidId(counterId) && isValidCounter(incoming()) && incoming().lastNumber == existing().lastNumber + 1;
+      allow delete: if false;
+    }
+
+    // Email-to-Sequential-User-ID Index
+    match /user_email_index/{emailKey} {
+      allow get: if isValidId(emailKey);
+      allow list: if false;
+      allow create: if isValidId(emailKey) && isValidUserEmailIndex(incoming(), emailKey);
+      allow update: if isValidId(emailKey) && isValidUserEmailIndex(incoming(), emailKey) && incoming().userId == existing().userId;
+      allow delete: if false;
+    }
+
+    // ESP32 Online Activity Logs (with Date & Time)
+    match /esp32_online_logs/{logId} {
+      allow get: if isValidId(logId);
+      allow list: if request.query.limit != null && request.query.limit <= 100 && resource.data.status == 'ONLINE';
+      allow create: if isValidId(logId) && isValidEsp32OnlineLog(incoming(), logId);
+      allow update, delete: if false;
     }
   }
 }
