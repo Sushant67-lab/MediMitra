@@ -51,6 +51,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   // Auth credentials states
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
+  const [isEmailUnlocked, setIsEmailUnlocked] = useState(false);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
@@ -70,7 +71,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleFinalAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim()) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) return;
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMessage('Please enter a valid email address.');
+      return;
+    }
 
     if (password.length < 6) {
       setErrorMessage(ui.passwordMinError);
@@ -229,7 +236,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         )}
 
         {/* Primary Email & Password Form */}
-        <form onSubmit={handleFinalAuthSubmit} className="space-y-3.5">
+        <form onSubmit={handleFinalAuthSubmit} autoComplete="off" className="space-y-3.5">
           <div>
             <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
               {t.emailLabel} <span className="text-rose-500">*</span>
@@ -237,12 +244,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="email"
+                type="text"
+                inputMode="email"
+                name="medimitra_contact_id"
                 required
                 disabled={isLoading}
+                readOnly={!isEmailUnlocked}
+                onPointerDown={() => setIsEmailUnlocked(true)}
+                onFocus={() => setIsEmailUnlocked(true)}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder={t.emailPlaceholder}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 className="w-full pl-10 pr-3.5 py-2.5 text-sm font-normal rounded-xl border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600 dark:focus:border-teal-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all disabled:opacity-50"
               />
             </div>

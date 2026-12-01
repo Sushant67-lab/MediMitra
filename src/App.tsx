@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import { Header } from './components/Header';
 import { FrontPage } from './components/FrontPage';
 import { TriageChatbot } from './components/TriageChatbot';
@@ -13,16 +14,20 @@ import { AuthScreen } from './components/AuthScreen';
 import { AuthModal } from './components/AuthModal';
 import { Esp32HardwareGuideModal } from './components/Esp32HardwareGuideModal';
 import { Esp32PasswordModal } from './components/Esp32PasswordModal';
-import { 
-  UserProfile, 
-  SymptomCategory, 
-  TriageAssessment 
+import { MapsQuotaLimitModal } from './components/MapsQuotaLimitModal';
+import {
+  UserProfile,
+  UserLocation,
+  SymptomCategory,
+  TriageAssessment
 } from './types/medical';
-import { 
-  saveUserProfileToFirestore, 
+import {
+  saveUserProfileToFirestore,
   saveAssessmentToFirestore,
+  getUserLocationByEmail,
   logOutFromFirebase
 } from './services/firebase';
+import { resolveAndTrackUserLocationByEmail } from './services/realLocationDoctorService';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
 
@@ -36,8 +41,15 @@ const INITIAL_PROFILE: UserProfile = {
   isPregnantOrNursing: false
 };
 
+const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+
 function MainApp() {
   const { t } = useLanguage();
+
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [isQuotaPopupOpen, setIsQuotaPopupOpen] = useState(false);
+  const lastQuotaDismissedRef = useRef<number>(0);
+
   // Authentication State (requires verified email session — guest mode disabled)
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     try {
@@ -79,6 +91,10 @@ function MainApp() {
     }
   });
 
+  const [trackedLocation, setTrackedLocation] = useState<UserLocation | null>(() => {
+    return currentProfile.location || null;
+  });
+
   // Navigation View State
   const [currentView, setCurrentView] = useState<'front' | 'triage_chat' | 'triage_result' | 'doctors'>('front');
   const [activeSymptom, setActiveSymptom] = useState<SymptomCategory>('fever');
@@ -96,6 +112,62 @@ function MainApp() {
     }
   });
   const [pendingEsp32Action, setPendingEsp32Action] = useState<(() => void) | null>(null);
+
+  // Listen for Google Maps Platform quota/auth failure notifications (Case A)
+  useEffect(() => {
+    const onQuotaExceeded = () => {
+      setQuotaExceeded(true);
+      const now = Date.now();
+      if (now - lastQuotaDismissedRef.current > 60000) {
+        setIsQuotaPopupOpen(true);
+      }
+    };
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
+  const handleCloseQuotaPopup = useCallback(() => {
+    lastQuotaDismissedRef.current = Date.now();
+    setIsQuotaPopupOpen(false);
+  }, []);
+
+  const handleLocationUpdated = useCallback((loc: UserLocation) => {
+    setTrackedLocation(loc);
+    setCurrentProfile((prev) => ({
+      ...prev,
+      location: loc
+    }));
+  }, []);
+
+  // Automatically load email-linked location from Firestore and track live original GPS location on sign-in
+  useEffect(() => {
+    const cleanEmail = (currentProfile.email || '').trim().toLowerCase();
+    if (!isAuthenticated || !cleanEmail || !cleanEmail.includes('@') || cleanEmail === 'patient@medimitra.local') {
+      return;
+    }
+
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const storedByEmail = await getUserLocationByEmail(cleanEmail, currentProfile.id);
+        if (!cancelled && storedByEmail) {
+          handleLocationUpdated(storedByEmail);
+        }
+
+        const resolved = await resolveAndTrackUserLocationByEmail(cleanEmail, currentProfile);
+        if (!cancelled && resolved) {
+          handleLocationUpdated(resolved);
+        }
+      } catch {
+        // Non-fatal background tracking fallback
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, currentProfile.email, currentProfile.id, handleLocationUpdated]);
 
   const requestEsp32Access = (onGranted: () => void) => {
     if (isEsp32Authorized) {
@@ -120,6 +192,7 @@ function MainApp() {
   const handleLogin = (profile: UserProfile, options?: { isEsp32Operator?: boolean }) => {
     const authorized = Boolean(options?.isEsp32Operator);
     setCurrentProfile(profile);
+    setTrackedLocation(profile.location || null);
     setIsAuthenticated(true);
     setIsEsp32Authorized(authorized);
     try {
@@ -145,6 +218,7 @@ function MainApp() {
     setIsHardwareGuideOpen(false);
     setPendingEsp32Action(null);
     setIsEsp32PasswordOpen(false);
+    setTrackedLocation(null);
     try {
       localStorage.removeItem('curahealth_auth');
       localStorage.removeItem('curahealth_patient_profile');
@@ -179,17 +253,45 @@ function MainApp() {
     }
   };
 
+  const quotaBanner = quotaExceeded ? (
+    <div className="sticky top-0 z-[120] w-full bg-amber-50 dark:bg-amber-950/95 border-b border-amber-300 dark:border-amber-800 px-4 py-2.5 text-xs md:text-sm text-amber-950 dark:text-amber-100 flex items-center justify-between gap-3 shadow-sm">
+      <span>
+        Google Maps Platform quota reached. If you are the app owner, visit{' '}
+        <a
+          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-semibold text-amber-950 dark:text-amber-50 hover:text-amber-800"
+        >
+          maps developer site
+        </a>{' '}
+        for instructions to update your account.
+      </span>
+      <button
+        type="button"
+        onClick={() => setQuotaExceeded(false)}
+        className="px-2.5 py-0.5 rounded-md bg-amber-200/80 dark:bg-amber-900 text-amber-950 dark:text-amber-100 font-medium cursor-pointer shrink-0"
+      >
+        Dismiss
+      </button>
+    </div>
+  ) : null;
+
   // If user is not signed in, show Sign In / Sign Up screen
   if (!isAuthenticated) {
     return (
-      <AuthScreen
-        onLogin={handleLogin}
-      />
+      <>
+        {quotaBanner}
+        <AuthScreen onLogin={handleLogin} />
+        <MapsQuotaLimitModal isOpen={isQuotaPopupOpen} onClose={handleCloseQuotaPopup} />
+      </>
     );
   }
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-slate-50/70 dark:bg-slate-950 text-slate-800 dark:text-slate-100 flex flex-col font-sans selection:bg-teal-100 selection:text-teal-900 dark:selection:bg-teal-900 dark:selection:text-teal-100 transition-colors duration-200">
+      {quotaBanner}
+
       {/* Simple Header */}
       <Header
         currentProfile={currentProfile}
@@ -228,6 +330,8 @@ function MainApp() {
           <TriageResultView
             assessment={currentAssessment}
             currentProfile={currentProfile}
+            userLocation={trackedLocation}
+            onLocationUpdated={handleLocationUpdated}
             onSaveRecord={handleSaveRecord}
             onOpenDoctors={() => setCurrentView('doctors')}
             onStartNew={() => setCurrentView('front')}
@@ -240,14 +344,18 @@ function MainApp() {
         {currentView === 'doctors' && (
           <DoctorLocator
             onBack={() => setCurrentView('front')}
+            currentProfile={currentProfile}
+            userLocation={trackedLocation}
+            onLocationUpdated={handleLocationUpdated}
             preferredSpecialty={
-              activeSymptom === 'skin_rash' 
-                ? 'Dermatologist' 
-                : activeSymptom === 'cold_sneezing' 
-                ? 'ENT' 
-                : currentProfile.ageCategory === 'child' 
-                ? 'Pediatrician' 
-                : undefined
+              currentAssessment?.recommendedSpecialties?.[0] ||
+              (activeSymptom === 'skin_rash'
+                ? 'Dermatologist'
+                : activeSymptom === 'cold_sneezing' || activeSymptom === 'cough_throat'
+                  ? 'ENT'
+                  : currentProfile.ageCategory === 'child'
+                    ? 'Pediatrician'
+                    : undefined)
             }
           />
         )}
@@ -289,6 +397,9 @@ function MainApp() {
         }}
       />
 
+      {/* Google Maps Daily Free Quota Reached Popup */}
+      <MapsQuotaLimitModal isOpen={isQuotaPopupOpen} onClose={handleCloseQuotaPopup} />
+
       {/* Simple Footer */}
       <footer className="border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 py-5 mt-8 text-center text-xs text-slate-400 dark:text-slate-500 transition-colors">
         <div className="max-w-4xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
@@ -310,11 +421,24 @@ function MainApp() {
 }
 
 export default function App() {
-  return (
+  const appContent = (
     <ThemeProvider>
       <LanguageProvider>
         <MainApp />
       </LanguageProvider>
     </ThemeProvider>
+  );
+
+  if (!MAPS_API_KEY) {
+    return appContent;
+  }
+
+  return (
+    <APIProvider
+      apiKey={MAPS_API_KEY}
+      libraries={['places', 'marker', 'geometry']}
+    >
+      {appContent}
+    </APIProvider>
   );
 }

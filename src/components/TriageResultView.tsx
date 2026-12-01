@@ -19,17 +19,17 @@ import {
   RefreshCw,
   Cpu
 } from 'lucide-react';
-import { TriageAssessment, UserProfile, Doctor, OtcMedicine } from '../types/medical';
+import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import { TriageAssessment, UserProfile, UserLocation, Doctor, OtcMedicine } from '../types/medical';
 import { evaluateTriage, getLocalizedSymptomName } from '../data/medicalKnowledge';
 import { ASSESSMENT_TRANSLATIONS } from '../data/assessmentTranslations';
 import { getAppStrings } from '../data/appTranslations';
 import { MediMitraLogo } from './MediMitraLogo';
 import { generateAndDownloadPdf } from '../utils/reportPdfGenerator';
 import { openGmailCompose, openNativeMailto } from '../utils/reportEmailGenerator';
-import { 
-  getCurrentBrowserCoordinates, 
-  reverseGeocodeCoordinates, 
-  fetchRealNearbyClinics 
+import {
+  fetchGooglePlacesNearbyDoctors,
+  resolveAndTrackUserLocationByEmail
 } from '../services/realLocationDoctorService';
 import { useLanguage } from '../context/LanguageContext';
 import { DispenseModal } from './DispenseModal';
@@ -42,6 +42,8 @@ import { createLocalQrDispenseCommand } from '../services/dispensingService';
 interface TriageResultViewProps {
   assessment: TriageAssessment;
   currentProfile: UserProfile;
+  userLocation?: UserLocation | null;
+  onLocationUpdated?: (loc: UserLocation) => void;
   onSaveRecord: (assessment: TriageAssessment) => void;
   onOpenDoctors: () => void;
   onStartNew: () => void;
@@ -53,6 +55,8 @@ interface TriageResultViewProps {
 export const TriageResultView: React.FC<TriageResultViewProps> = ({
   assessment,
   currentProfile,
+  userLocation = null,
+  onLocationUpdated,
   onSaveRecord,
   onOpenDoctors,
   onStartNew,
@@ -62,6 +66,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
 }) => {
   const { t, language } = useLanguage();
   const ui = getAppStrings(language);
+  const placesLib = useMapsLibrary('places');
 
   const displayAssessment = useMemo(() => {
     if (assessment.triageContext && assessment.triageAnswers) {
@@ -79,6 +84,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
 
   const localizedSymptomName = getLocalizedSymptomName(displayAssessment.primarySymptom, language);
   const isSevere = displayAssessment.severity === 'emergency' || displayAssessment.severity === 'severe';
+  const needsDoctorEvaluation = displayAssessment.severity !== 'mild';
 
   const localizedPatientName = currentProfile.name?.trim() || ui.patientWord;
   const localizedAgeCategory =
@@ -131,6 +137,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
 
   // Email state
   const [recipientEmail, setRecipientEmail] = useState(currentProfile.email || '');
+  const [isReportEmailUnlocked, setIsReportEmailUnlocked] = useState(false);
 
   useEffect(() => {
     if (currentProfile.email) {
@@ -144,9 +151,14 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   const [pdfDownloaded, setPdfDownloaded] = useState(false);
   const [showFullReportPreview, setShowFullReportPreview] = useState(false);
 
-  // Real location & doctors state
-  const [detectedPlaceName, setDetectedPlaceName] = useState<string | null>(null);
-  const [realDoctors, setRealDoctors] = useState<Doctor[]>(displayAssessment.recommendedDoctors);
+  // Real email-linked location & doctors state (never seeded with hardcoded SF clinics)
+  const [activeLocation, setActiveLocation] = useState<UserLocation | null>(userLocation);
+  const [detectedPlaceName, setDetectedPlaceName] = useState<string | null>(() =>
+    userLocation
+      ? userLocation.formattedAddress || [userLocation.locality, userLocation.city, userLocation.state].filter(Boolean).join(', ')
+      : null
+  );
+  const [realDoctors, setRealDoctors] = useState<Doctor[]>([]);
   const [isLoadingLocation, setIsLoadingLocation] = useState(false);
 
   const [reportId] = useState(() => `MM-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`);
@@ -197,21 +209,67 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     }
   };
 
+  const loadClinicsForLocation = async (loc: UserLocation) => {
+    const placeLabel =
+      loc.formattedAddress || [loc.locality, loc.city, loc.state].filter(Boolean).join(', ');
+    setDetectedPlaceName(placeLabel || null);
+
+    const nearby = await fetchGooglePlacesNearbyDoctors(placesLib, loc.latitude, loc.longitude, {
+      specialty: displayAssessment.recommendedSpecialties?.[0],
+      symptom: displayAssessment.primarySymptom,
+      severity: displayAssessment.severity,
+      radiusMeters: 12000
+    });
+    setRealDoctors(nearby);
+  };
+
   useEffect(() => {
-    detectLocationAndDoctors();
-  }, []);
+    if (userLocation) {
+      setActiveLocation(userLocation);
+      const label =
+        userLocation.formattedAddress ||
+        [userLocation.locality, userLocation.city, userLocation.state].filter(Boolean).join(', ');
+      setDetectedPlaceName(label || null);
+    }
+  }, [userLocation]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setIsLoadingLocation(true);
+      try {
+        const loc =
+          activeLocation ||
+          (await resolveAndTrackUserLocationByEmail(currentProfile.email, currentProfile));
+        if (!cancelled && loc) {
+          setActiveLocation(loc);
+          if (onLocationUpdated && (!userLocation || loc.updatedAt !== userLocation.updatedAt)) {
+            onLocationUpdated(loc);
+          }
+          await loadClinicsForLocation(loc);
+        }
+      } catch {
+        if (!cancelled) setDetectedPlaceName(null);
+      } finally {
+        if (!cancelled) setIsLoadingLocation(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [placesLib, currentProfile.email, activeLocation?.latitude, activeLocation?.longitude, displayAssessment.severity]);
 
   const detectLocationAndDoctors = async () => {
     setIsLoadingLocation(true);
     try {
-      const coords = await getCurrentBrowserCoordinates();
-      const geo = await reverseGeocodeCoordinates(coords.latitude, coords.longitude);
-      const placeLabel = [geo.locality, geo.city].filter(Boolean).join(', ');
-      setDetectedPlaceName(placeLabel || null);
-
-      const nearby = await fetchRealNearbyClinics(coords.latitude, coords.longitude);
-      if (nearby.length > 0) {
-        setRealDoctors(nearby);
+      const loc = await resolveAndTrackUserLocationByEmail(currentProfile.email, currentProfile, {
+        forceLiveGps: true
+      });
+      if (loc) {
+        setActiveLocation(loc);
+        onLocationUpdated?.(loc);
+        await loadClinicsForLocation(loc);
       }
     } catch {
       setDetectedPlaceName(null);
@@ -353,15 +411,28 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
             )}
           </p>
 
-          <form onSubmit={handleSendEmail} className="flex flex-col sm:flex-row items-center gap-2 pt-1">
+          <form onSubmit={handleSendEmail} autoComplete="off" className="flex flex-col sm:flex-row items-center gap-2 pt-1">
             <div className="relative flex-1 w-full">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                type="email"
+                type="text"
+                inputMode="email"
+                name="report_recipient_contact"
                 required
+                readOnly={!isReportEmailUnlocked}
+                onPointerDown={() => setIsReportEmailUnlocked(true)}
+                onFocus={() => setIsReportEmailUnlocked(true)}
                 value={recipientEmail}
                 onChange={(e) => setRecipientEmail(e.target.value)}
                 placeholder={ui.enterEmailPlaceholder}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 className="w-full pl-9 pr-3 py-2.5 text-xs font-medium rounded-xl border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600 dark:focus:border-teal-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400"
               />
             </div>
@@ -532,22 +603,22 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
           </div>
         )}
 
-        {/* Real Clinics and Doctors: ONLY shown when problem is severe */}
-        {isSevere && (
+        {/* Verified Clinics and Hospital Doctors: shown whenever patient needs doctor evaluation (moderate, severe, or emergency) */}
+        {needsDoctorEvaluation && (
           <div className="space-y-3 pt-2">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100">
-                <Stethoscope className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                <Stethoscope className={`w-4 h-4 ${isSevere ? 'text-rose-600 dark:text-rose-400' : 'text-teal-600 dark:text-teal-400'}`} />
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                     {ui.recommendedDoctorsVisitTitle}
                   </h2>
-                  <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-normal mt-0.5">
+                  <div className="flex items-center flex-wrap gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-normal mt-0.5">
                     <MapPin className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
                     <span>
                       {ui.nearLabel}:{' '}
                       <strong className="text-slate-700 dark:text-slate-200">
-                        {isLoadingLocation ? ui.detectingLocation : detectedPlaceName || ui.localDirectoryLabel}
+                        {isLoadingLocation ? ui.detectingLocation : detectedPlaceName || 'Allow GPS or set exact area'}
                       </strong>
                     </span>
                     <button
@@ -564,59 +635,99 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
               </div>
               <button
                 onClick={onOpenDoctors}
-                className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer text-left sm:text-right"
               >
                 {ui.viewAllDoctorsMaps}
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {realDoctors.slice(0, 2).map((doc) => (
-                <div
-                  key={doc.id}
-                  className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-teal-400 dark:hover:border-teal-600 transition-all flex flex-col justify-between space-y-3"
+            {isLoadingLocation && realDoctors.length === 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[1, 2].map((idx) => (
+                  <div
+                    key={idx}
+                    className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 animate-pulse space-y-2.5"
+                  >
+                    <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-2/3" />
+                    <div className="h-3 bg-slate-100 dark:bg-slate-700 rounded w-1/2" />
+                    <div className="h-3 bg-slate-100 dark:bg-slate-700 rounded w-4/5" />
+                  </div>
+                ))}
+              </div>
+            ) : realDoctors.length === 0 ? (
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+                <span>
+                  Set your exact location or allow GPS so we can show verified clinics and hospital doctors near you.
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenDoctors}
+                  className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold shrink-0 cursor-pointer"
                 >
-                  <div>
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <h3 className="font-semibold text-sm text-slate-900 dark:text-white">{doc.name}</h3>
-                        <p className="text-xs text-teal-700 dark:text-teal-400 font-medium">{doc.specialty}</p>
-                      </div>
-                      <span className="text-[11px] font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800">
-                        ★ {doc.rating}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-normal mt-1">{doc.hospital}</p>
-                    <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 flex items-center gap-1 font-normal">
-                      <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-                      <span>{doc.distanceKm} {ui.kmAway} • {doc.address}</span>
-                    </p>
-                  </div>
+                  Open Doctor Locator
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {realDoctors.slice(0, 4).map((doc) => {
+                  const dirUrl = `https://www.google.com/maps/dir/?api=1${
+                    activeLocation ? `&origin=${activeLocation.latitude},${activeLocation.longitude}` : ''
+                  }&destination=${doc.latitude},${doc.longitude}${
+                    doc.placeId ? `&destination_place_id=${encodeURIComponent(doc.placeId)}` : ''
+                  }`;
 
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between gap-2">
-                    <span className="text-xs text-slate-600 dark:text-slate-400 font-normal">{doc.nextAvailable}</span>
-                    <div className="flex items-center gap-1.5">
-                      <a
-                        href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${doc.hospital}, ${doc.address}`)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1.5 rounded-xl border border-teal-200 dark:border-teal-800 hover:bg-teal-50 dark:hover:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-medium text-xs flex items-center gap-1 transition-colors"
-                      >
-                        <Navigation className="w-3 h-3 text-teal-600 dark:text-teal-400" />
-                        <span>{ui.directionsBtn}</span>
-                      </a>
-                      <a
-                        href={`tel:${doc.phone}`}
-                        className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Phone className="w-3 h-3" />
-                        <span>{ui.callBtn}</span>
-                      </a>
+                  return (
+                    <div
+                      key={doc.id}
+                      className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-teal-400 dark:hover:border-teal-600 transition-all flex flex-col justify-between space-y-3"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h3 className="font-semibold text-sm text-slate-900 dark:text-white">{doc.name}</h3>
+                            <p className="text-xs text-teal-700 dark:text-teal-400 font-medium">{doc.specialty}</p>
+                          </div>
+                          {doc.rating > 0 && (
+                            <span className="text-[11px] font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 shrink-0">
+                              ★ {doc.rating}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 font-normal mt-1">{doc.hospital}</p>
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 flex items-center gap-1 font-normal">
+                          <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span>{doc.distanceKm} {ui.kmAway} • {doc.address}</span>
+                        </p>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between gap-2">
+                        <span className="text-xs text-slate-600 dark:text-slate-400 font-normal truncate">{doc.nextAvailable}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <a
+                            href={dirUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1.5 rounded-xl border border-teal-200 dark:border-teal-800 hover:bg-teal-50 dark:hover:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-medium text-xs flex items-center gap-1 transition-colors"
+                          >
+                            <Navigation className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                            <span>{ui.directionsBtn}</span>
+                          </a>
+                          {doc.phone && (
+                            <a
+                              href={`tel:${doc.phone}`}
+                              className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Phone className="w-3 h-3" />
+                              <span>{ui.callBtn}</span>
+                            </a>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -686,10 +797,14 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {isSevere && (
+            {needsDoctorEvaluation && (
               <button
                 onClick={onOpenDoctors}
-                className="px-4 py-2.5 rounded-xl border border-rose-600 dark:border-rose-500 text-rose-700 dark:text-rose-300 font-semibold text-xs hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                className={`px-4 py-2.5 rounded-xl border font-semibold text-xs transition-colors cursor-pointer ${
+                  isSevere
+                    ? 'border-rose-600 dark:border-rose-500 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50'
+                    : 'border-teal-600 dark:border-teal-500 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50'
+                }`}
               >
                 {t.nearestDoctors}
               </button>

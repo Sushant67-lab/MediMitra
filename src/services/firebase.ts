@@ -13,7 +13,7 @@ import {
   setDoc
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { UserProfile, TriageAssessment } from '../types/medical';
+import { UserProfile, UserLocation, TriageAssessment } from '../types/medical';
 
 // Initialize Firebase App
 export const app = initializeApp(firebaseConfig);
@@ -209,6 +209,136 @@ export function sanitizeUserId(email: string, rawUid?: string): string {
   return `user_${cleanEmail}`;
 }
 
+export function sanitizeUserLocation(loc: UserLocation | null | undefined): UserLocation | null {
+  if (!loc || !Number.isFinite(Number(loc.latitude)) || !Number.isFinite(Number(loc.longitude))) {
+    return null;
+  }
+  const lat = Number(loc.latitude);
+  const lng = Number(loc.longitude);
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return null;
+  }
+
+  const clean: UserLocation = {
+    latitude: Number(lat.toFixed(6)),
+    longitude: Number(lng.toFixed(6)),
+    city: String(loc.city || 'Current Area').trim().slice(0, 120) || 'Current Area',
+    source: loc.source && ['gps', 'autocomplete', 'ip', 'saved'].includes(loc.source) ? loc.source : 'gps',
+    updatedAt: String(loc.updatedAt || new Date().toISOString()).slice(0, 64)
+  };
+
+  if (typeof loc.accuracyMeters === 'number' && Number.isFinite(loc.accuracyMeters) && loc.accuracyMeters >= 0) {
+    clean.accuracyMeters = Math.min(500000, Math.round(loc.accuracyMeters));
+  }
+  if (loc.locality) clean.locality = String(loc.locality).trim().slice(0, 160);
+  if (loc.state) clean.state = String(loc.state).trim().slice(0, 120);
+  if (loc.country) clean.country = String(loc.country).trim().slice(0, 120);
+  if (loc.formattedAddress) clean.formattedAddress = String(loc.formattedAddress).trim().slice(0, 300);
+
+  return clean;
+}
+
+function getLocalLocationKey(email: string): string {
+  return `medimitra_location_${email.trim().toLowerCase()}`;
+}
+
+/**
+ * Save user's tracked original location keyed by their email ID in Firestore (/users/{emailUserId} & /users/{profile.id})
+ */
+export async function saveUserLocationByEmail(
+  email: string,
+  location: UserLocation,
+  profile?: Partial<UserProfile>
+): Promise<UserLocation> {
+  const cleanEmail = (email || profile?.email || 'patient@medimitra.local').trim().toLowerCase().slice(0, 150);
+  const sanitized = sanitizeUserLocation(location);
+  if (!sanitized) {
+    throw new Error('Invalid location coordinates.');
+  }
+
+  try {
+    localStorage.setItem(getLocalLocationKey(cleanEmail), JSON.stringify(sanitized));
+  } catch {
+    // Non-fatal localStorage fallback
+  }
+
+  const emailDocId = sanitizeUserId(cleanEmail);
+  const cleanName = (profile?.name?.trim() || 'Patient').slice(0, 100);
+  const now = new Date().toISOString();
+
+  const targets = [emailDocId];
+  if (profile?.id && /^[a-zA-Z0-9_-]{1,128}$/.test(profile.id) && profile.id !== emailDocId) {
+    targets.push(profile.id);
+  }
+
+  await Promise.allSettled(
+    targets.map((docId) =>
+      setDoc(
+        doc(db, 'users', docId),
+        {
+          id: docId,
+          name: cleanName,
+          email: cleanEmail,
+          location: sanitized,
+          updatedAt: now
+        },
+        { merge: true }
+      )
+    )
+  );
+
+  return sanitized;
+}
+
+/**
+ * Retrieve user's saved location by their email ID from Firestore (with local email-keyed fallback)
+ */
+export async function getUserLocationByEmail(
+  email: string,
+  profileId?: string
+): Promise<UserLocation | null> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail === 'patient@medimitra.local') {
+    return null;
+  }
+
+  const candidates: UserLocation[] = [];
+  const docIds = [sanitizeUserId(cleanEmail)];
+  if (profileId && /^[a-zA-Z0-9_-]{1,128}$/.test(profileId) && profileId !== docIds[0]) {
+    docIds.push(profileId);
+  }
+
+  await Promise.allSettled(
+    docIds.map(async (docId) => {
+      try {
+        const snap = await getDoc(doc(db, 'users', docId));
+        if (snap.exists()) {
+          const data = snap.data() as Record<string, any>;
+          const loc = sanitizeUserLocation(data?.location as UserLocation | undefined);
+          if (loc) candidates.push(loc);
+        }
+      } catch {
+        // Non-fatal read fallback
+      }
+    })
+  );
+
+  try {
+    const rawLocal = localStorage.getItem(getLocalLocationKey(cleanEmail));
+    if (rawLocal) {
+      const parsed = sanitizeUserLocation(JSON.parse(rawLocal) as UserLocation);
+      if (parsed) candidates.push(parsed);
+    }
+  } catch {
+    // Non-fatal localStorage read
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => Date.parse(b.updatedAt || '0') - Date.parse(a.updatedAt || '0'));
+  return candidates[0];
+}
+
 /**
  * Save / Update patient profile directly into Firestore database /users/{userId}
  */
@@ -219,7 +349,8 @@ export async function saveUserProfileToFirestore(profile: UserProfile): Promise<
     const userDocRef = doc(db, 'users', userId);
     const cleanName = (profile.name?.trim() || 'Patient').slice(0, 100);
     const cleanEmail = (profile.email?.trim().toLowerCase() || 'patient@medimitra.local').slice(0, 150);
-    const profilePayload = {
+    const cleanLocation = sanitizeUserLocation(profile.location);
+    const profilePayload: Record<string, any> = {
       id: userId,
       name: cleanName,
       email: cleanEmail,
@@ -228,7 +359,8 @@ export async function saveUserProfileToFirestore(profile: UserProfile): Promise<
       sex: profile.sex || 'female',
       isPregnantOrNursing: Boolean(profile.isPregnantOrNursing),
       updatedAt: new Date().toISOString(),
-      lastLoginAt: new Date().toISOString()
+      lastLoginAt: new Date().toISOString(),
+      ...(cleanLocation ? { location: cleanLocation } : {})
     };
 
     await setDoc(userDocRef, profilePayload, { merge: true });
@@ -362,6 +494,8 @@ export async function authenticateWithEmail(
     const resolvedCategory = (dbUser.ageCategory as UserProfile['ageCategory']) || profileDetails.ageCategory || 'adult';
     const resolvedSex = (dbUser.sex as UserProfile['sex']) || profileDetails.sex || 'female';
 
+    const resolvedLocation = sanitizeUserLocation(dbUser.location as UserLocation | undefined) || undefined;
+
     return {
       id: userId,
       name: String(dbUser.name || profileDetails.name || 'Patient').trim().slice(0, 100),
@@ -369,7 +503,8 @@ export async function authenticateWithEmail(
       age: Number(dbUser.age) || ageMap[resolvedCategory] || 30,
       ageCategory: resolvedCategory,
       sex: resolvedSex,
-      isPregnantOrNursing: Boolean(dbUser.isPregnantOrNursing)
+      isPregnantOrNursing: Boolean(dbUser.isPregnantOrNursing),
+      ...(resolvedLocation ? { location: resolvedLocation } : {})
     };
   }
 
@@ -458,6 +593,8 @@ export async function authenticateWithGoogle(
   const resolvedCategory = (existingData?.ageCategory as UserProfile['ageCategory']) || profileDetails.ageCategory || 'adult';
   const resolvedSex = (existingData?.sex as UserProfile['sex']) || profileDetails.sex || 'female';
 
+  const resolvedLocation = sanitizeUserLocation(existingData?.location as UserLocation | undefined) || undefined;
+
   const profile: UserProfile = {
     id: userId,
     name: String(existingData?.name || profileDetails.name?.trim() || user.displayName || 'Google User'),
@@ -465,7 +602,8 @@ export async function authenticateWithGoogle(
     age: Number(existingData?.age) || ageMap[resolvedCategory] || 30,
     ageCategory: resolvedCategory,
     sex: resolvedSex,
-    isPregnantOrNursing: Boolean(existingData?.isPregnantOrNursing)
+    isPregnantOrNursing: Boolean(existingData?.isPregnantOrNursing),
+    ...(resolvedLocation ? { location: resolvedLocation } : {})
   };
 
   const now = new Date().toISOString();

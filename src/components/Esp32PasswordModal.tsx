@@ -24,6 +24,7 @@ export const Esp32PasswordModal: React.FC<Esp32PasswordModalProps> = ({
   useModalScrollLock(isOpen);
 
   const [emailInput, setEmailInput] = useState(defaultEmail);
+  const [isEmailUnlocked, setIsEmailUnlocked] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -32,6 +33,7 @@ export const Esp32PasswordModal: React.FC<Esp32PasswordModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setEmailInput(defaultEmail);
+      setIsEmailUnlocked(false);
       setPasswordInput('');
       setShowPassword(false);
       setIsVerifying(false);
@@ -90,7 +92,7 @@ export const Esp32PasswordModal: React.FC<Esp32PasswordModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} autoComplete="off" className="p-6 space-y-4">
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
             {ui.esp32LockSubtitle}
           </p>
@@ -102,14 +104,27 @@ export const Esp32PasswordModal: React.FC<Esp32PasswordModalProps> = ({
             <div className="relative">
               <Mail className="w-4 h-4 text-teal-600 dark:text-teal-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="email"
+                type="text"
+                inputMode="email"
+                name="esp32_operator_contact"
                 required
+                readOnly={!isEmailUnlocked}
+                onPointerDown={() => setIsEmailUnlocked(true)}
+                onFocus={() => setIsEmailUnlocked(true)}
                 value={emailInput}
                 onChange={(e) => {
                   setEmailInput(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
                 placeholder="operator@example.com"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 className="w-full pl-10 pr-3.5 py-2.5 text-sm font-medium rounded-xl border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600 dark:focus:border-teal-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all"
               />
             </div>

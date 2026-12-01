@@ -18,7 +18,23 @@
         "passwordSalt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" },
-        "lastLoginAt": { "type": "string" }
+        "lastLoginAt": { "type": "string" },
+        "location": {
+          "type": "object",
+          "description": "Email-linked original location of the user for accurate clinic and doctor lookup",
+          "properties": {
+            "latitude": { "type": "number" },
+            "longitude": { "type": "number" },
+            "accuracyMeters": { "type": "number" },
+            "city": { "type": "string", "maxLength": 120 },
+            "locality": { "type": "string", "maxLength": 160 },
+            "state": { "type": "string", "maxLength": 120 },
+            "country": { "type": "string", "maxLength": 120 },
+            "formattedAddress": { "type": "string", "maxLength": 300 },
+            "source": { "type": "string", "enum": ["gps", "autocomplete", "ip", "saved"] },
+            "updatedAt": { "type": "string", "maxLength": 64 }
+          }
+        }
       },
       "required": ["id", "email", "name"]
     },

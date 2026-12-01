@@ -1075,6 +1075,162 @@ app.get('/api/device/config', (_req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
+// LOCATION GEOCODING & IP FALLBACK PROXIES (NO CORS / KEY SAFE)
+// -------------------------------------------------------------
+
+app.get('/api/location/reverse', async (req: Request, res: Response) => {
+  const lat = Number(req.query.lat);
+  const lon = Number(req.query.lon);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    return res.status(400).json({ error: 'Valid lat and lon parameters are required.' });
+  }
+
+  const mapsKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
+  let quotaExceeded = false;
+
+  if (mapsKey) {
+    try {
+      const geoUrl = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${encodeURIComponent(`${lat},${lon}`)}&language=en&key=${encodeURIComponent(mapsKey)}`;
+      const geoRes = await fetch(geoUrl, { signal: AbortSignal.timeout(4500) });
+      if (geoRes.status === 429) {
+        quotaExceeded = true;
+      } else if (geoRes.ok) {
+        const geoJson: any = await geoRes.json();
+        if (geoJson?.status === 'OVER_QUERY_LIMIT' || geoJson?.status === 'RESOURCE_EXHAUSTED') {
+          quotaExceeded = true;
+        } else if (geoJson?.status === 'OK' && Array.isArray(geoJson.results) && geoJson.results.length > 0) {
+          const primary = geoJson.results[0];
+          const components: any[] = Array.isArray(primary.address_components) ? primary.address_components : [];
+          const findComp = (types: string[]) =>
+            components.find((c) => Array.isArray(c.types) && types.some((t) => c.types.includes(t)))?.long_name || '';
+
+          const locality = findComp(['sublocality_level_1', 'sublocality_level_2', 'sublocality', 'neighborhood']);
+          const city = findComp(['locality', 'administrative_area_level_2', 'administrative_area_level_3']) || locality || 'Current Area';
+          const state = findComp(['administrative_area_level_1']);
+          const country = findComp(['country']);
+          const formattedAddress = String(primary.formatted_address || '').slice(0, 280);
+
+          return res.json({
+            city: city.slice(0, 120),
+            locality: (locality || city).slice(0, 160),
+            state: state.slice(0, 120),
+            country: country.slice(0, 120),
+            formattedAddress,
+            provider: 'google'
+          });
+        }
+      }
+    } catch {
+      // Fall through to Nominatim backup
+    }
+  }
+
+  try {
+    const nomRes = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&zoom=14&addressdetails=1`,
+      {
+        headers: {
+          'Accept-Language': 'en',
+          'User-Agent': 'MediMitraClinicalApp/1.0'
+        },
+        signal: AbortSignal.timeout(4500)
+      }
+    );
+
+    if (nomRes.ok) {
+      const data: any = await nomRes.json();
+      const address = data?.address || {};
+      const city = address.city || address.town || address.village || address.county || address.state_district || 'Current Area';
+      const locality = address.suburb || address.neighbourhood || address.road || address.residential || city;
+      const state = address.state || '';
+      const country = address.country || '';
+      const formattedAddress = String(data?.display_name || [locality, city, state, country].filter(Boolean).join(', ')).slice(0, 280);
+
+      return res.json({
+        city: String(city).slice(0, 120),
+        locality: String(locality).slice(0, 160),
+        state: String(state).slice(0, 120),
+        country: String(country).slice(0, 120),
+        formattedAddress,
+        provider: 'osm',
+        ...(quotaExceeded ? { quotaExceeded: true } : {})
+      });
+    }
+  } catch {
+    // Graceful fallback below
+  }
+
+  return res.status(quotaExceeded ? 429 : 200).json({
+    city: 'Current Location',
+    locality: `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+    state: '',
+    country: '',
+    formattedAddress: `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+    ...(quotaExceeded ? { quotaExceeded: true } : {})
+  });
+});
+
+app.get('/api/location/ip', async (req: Request, res: Response) => {
+  try {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const rawIp = forwarded || String(req.socket.remoteAddress || '').replace(/^::ffff:/, '').trim();
+    const isPrivateOrLocal =
+      !rawIp ||
+      rawIp === '::1' ||
+      rawIp.startsWith('127.') ||
+      rawIp.startsWith('10.') ||
+      rawIp.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(rawIp);
+
+    const ipQuery = !isPrivateOrLocal && /^[0-9a-fA-F:.]{3,45}$/.test(rawIp) ? encodeURIComponent(rawIp) : '';
+
+    try {
+      const ipWhoRes = await fetch(`https://ipwho.is/${ipQuery}`, { signal: AbortSignal.timeout(3500) });
+      if (ipWhoRes.ok) {
+        const ipData: any = await ipWhoRes.json();
+        if (ipData?.success !== false && Number.isFinite(Number(ipData?.latitude)) && Number.isFinite(Number(ipData?.longitude))) {
+          return res.json({
+            latitude: Number(ipData.latitude),
+            longitude: Number(ipData.longitude),
+            city: String(ipData.city || 'Detected City').slice(0, 120),
+            locality: String(ipData.city || '').slice(0, 160),
+            state: String(ipData.region || '').slice(0, 120),
+            country: String(ipData.country || '').slice(0, 120),
+            formattedAddress: [ipData.city, ipData.region, ipData.country].filter(Boolean).join(', ').slice(0, 280),
+            source: 'ip'
+          });
+        }
+      }
+    } catch {
+      // Try ipapi.co fallback
+    }
+
+    const ipApiUrl = ipQuery ? `https://ipapi.co/${ipQuery}/json/` : 'https://ipapi.co/json/';
+    const ipApiRes = await fetch(ipApiUrl, { signal: AbortSignal.timeout(3500) });
+    if (ipApiRes.ok) {
+      const ipData: any = await ipApiRes.json();
+      if (Number.isFinite(Number(ipData?.latitude)) && Number.isFinite(Number(ipData?.longitude))) {
+        return res.json({
+          latitude: Number(ipData.latitude),
+          longitude: Number(ipData.longitude),
+          city: String(ipData.city || 'Detected City').slice(0, 120),
+          locality: String(ipData.city || '').slice(0, 160),
+          state: String(ipData.region || '').slice(0, 120),
+          country: String(ipData.country_name || '').slice(0, 120),
+          formattedAddress: [ipData.city, ipData.region, ipData.country_name].filter(Boolean).join(', ').slice(0, 280),
+          source: 'ip'
+        });
+      }
+    }
+
+    return res.status(404).json({ error: 'Unable to determine approximate IP location.' });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'IP location lookup failed.' });
+  }
+});
+
+// -------------------------------------------------------------
 // VITE / STATIC CLIENT MOUNTING
 // -------------------------------------------------------------
 async function startServer() {

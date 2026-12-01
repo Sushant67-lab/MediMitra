@@ -2,6 +2,19 @@ export type AgeCategory = 'child' | 'teen' | 'adult' | 'senior';
 export type BiologicalSex = 'male' | 'female' | 'other';
 export type SeverityLevel = 'mild' | 'moderate' | 'severe' | 'emergency';
 
+export interface UserLocation {
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+  city: string;
+  locality?: string;
+  state?: string;
+  country?: string;
+  formattedAddress?: string;
+  source?: 'gps' | 'autocomplete' | 'ip' | 'saved';
+  updatedAt?: string;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -10,6 +23,7 @@ export interface UserProfile {
   ageCategory: AgeCategory;
   sex: BiologicalSex;
   isPregnantOrNursing?: boolean;
+  location?: UserLocation;
   chronicConditions?: string[];
   allergies?: string[];
   emergencyContact?: {
@@ -102,6 +116,10 @@ export interface Doctor {
   emergency24x7?: boolean;
   latitude: number;
   longitude: number;
+  placeId?: string;
+  googleMapsUri?: string;
+  isOpenNow?: boolean;
+  source?: 'google_places' | 'osm';
 }
 
 export interface TriageAssessment {
