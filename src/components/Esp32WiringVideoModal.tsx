@@ -35,6 +35,7 @@ import {
   resolveBestVoice,
   videoAudioStudio
 } from '../utils/videoAudioEngine';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface Esp32WiringVideoModalProps {
   isOpen: boolean;
@@ -56,6 +57,7 @@ export const Esp32WiringVideoModal: React.FC<Esp32WiringVideoModalProps> = ({
 }) => {
   const { language, setLanguage } = useLanguage();
   const { isDark } = useTheme();
+  useModalScrollLock(isOpen);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -623,7 +625,7 @@ export const Esp32WiringVideoModal: React.FC<Esp32WiringVideoModalProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[60] backdrop-blur-md flex items-center justify-center p-1.5 sm:p-4 overflow-y-auto transition-colors ${
+      className={`fixed inset-0 z-[60] backdrop-blur-md flex items-center justify-center p-1.5 sm:p-4 overflow-y-auto overscroll-contain transition-colors ${
         isDark ? 'bg-slate-950/90' : 'bg-slate-900/60'
       }`}
       role="dialog"

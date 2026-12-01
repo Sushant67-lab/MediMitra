@@ -70,7 +70,7 @@ bool cloudAppLinked = false;
 // 4. TIMING INTERVALS
 // -----------------------------------------------------------------------------------------
 unsigned long lastPollTime             = 0;
-const unsigned long POLL_INTERVAL_MS        = 2500;   // Check Dispense clicks every 2.5s
+const unsigned long POLL_INTERVAL_MS        = 1000;   // Check Dispense clicks every 1.0s
 unsigned long lastHeartbeatTime        = 0;
 const unsigned long HEARTBEAT_INTERVAL_MS   = 10000;  // Refresh "Online" status in app every 10s
 unsigned long lastReconnectTryTime     = 0;

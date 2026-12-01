@@ -40,6 +40,7 @@ import {
   resolveBestVoice,
   videoAudioStudio
 } from '../utils/videoAudioEngine';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface AppDemoVideoModalProps {
   isOpen: boolean;
@@ -61,6 +62,7 @@ export const AppDemoVideoModal: React.FC<AppDemoVideoModalProps> = ({
 }) => {
   const { language, setLanguage } = useLanguage();
   const { isDark } = useTheme();
+  useModalScrollLock(isOpen);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -644,7 +646,7 @@ export const AppDemoVideoModal: React.FC<AppDemoVideoModalProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 backdrop-blur-md flex items-center justify-center p-1.5 sm:p-4 overflow-y-auto transition-colors ${
+      className={`fixed inset-0 z-50 backdrop-blur-md flex items-center justify-center p-1.5 sm:p-4 overflow-y-auto overscroll-contain transition-colors ${
         isDark ? 'bg-slate-950/88' : 'bg-slate-900/60'
       }`}
       role="dialog"

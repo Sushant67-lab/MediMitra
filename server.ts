@@ -696,6 +696,72 @@ app.post('/api/payments/razorpay-webhook', (req: any, res: Response) => {
   return res.json({ received: true });
 });
 
+app.post('/api/payments/confirm-qr', (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const medicineName = String(body.medicineName || '').trim().slice(0, 120);
+    if (!medicineName) {
+      return res.status(400).json({ error: 'Medicine name is required.' });
+    }
+
+    const quantity = Math.max(1, Math.min(10, Math.floor(Number(body.quantity) || 1)));
+    const unitPriceInr = getServerMedicinePrice(medicineName);
+    const expectedAmountInr = unitPriceInr * quantity;
+    const deviceId = SAFE_ID_REGEX.test(String(body.deviceId || ''))
+      ? String(body.deviceId)
+      : 'ESP32_MEDIMITRA_01';
+
+    const rawTxId = String(body.transactionId || '').trim();
+    const transactionId = SAFE_ID_REGEX.test(rawTxId)
+      ? rawTxId
+      : `TXN-MM-${Date.now().toString().slice(-6)}-${crypto.randomInt(100, 999)}`;
+
+    const rawServo = body.servoConfig || {};
+    const servoConfig = {
+      gpioPin: Math.max(1, Math.min(39, Math.floor(Number(rawServo.gpioPin) || 18))),
+      initialAngle: Math.max(0, Math.min(180, Math.floor(Number(rawServo.initialAngle ?? 0)))),
+      dispenseAngle: Math.max(10, Math.min(180, Math.floor(Number(rawServo.dispenseAngle) || 45))),
+      returnAngle: Math.max(0, Math.min(180, Math.floor(Number(rawServo.returnAngle ?? 0)))),
+      holdTimeMs: Math.max(100, Math.min(3000, Math.floor(Number(rawServo.holdTimeMs) || 300)))
+    };
+
+    const now = new Date().toISOString();
+    const commandId = `SRV-CMD-${Date.now()}-${crypto.randomInt(1000, 9999)}`;
+
+    const command: ServerDispenseCommand = {
+      commandId,
+      medicineId: slugifyMedicineName(medicineName),
+      medicineName,
+      requestedQuantity: quantity,
+      cycles: quantity,
+      deviceId,
+      userId: String(body.userId || 'kiosk_user').slice(0, 128),
+      userEmail: String(body.userEmail || 'patient@medimitra.local').trim().toLowerCase().slice(0, 150),
+      status: 'PENDING',
+      executionResult: 'UPI QR payment confirmed. Command queued for ESP32 dispenser.',
+      servoConfig,
+      paymentTransactionId: transactionId,
+      paymentAmount: expectedAmountInr,
+      paymentStatus: 'VERIFIED',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    ledger.commands[commandId] = command;
+    persistLedger();
+
+    return res.json({
+      confirmed: true,
+      transactionId,
+      amountInr: expectedAmountInr,
+      command
+    });
+  } catch (error: any) {
+    console.error('Confirm QR payment error:', error);
+    return res.status(500).json({ error: error?.message || 'Unable to queue dispense command.' });
+  }
+});
+
 // -------------------------------------------------------------
 // SERVER-MANAGED VERIFIED DISPENSE STATUS ENDPOINTS
 // -------------------------------------------------------------

@@ -223,7 +223,13 @@ service cloud.firestore {
            incoming().paymentTransactionId == 'HARDWARE_TEST' &&
            incoming().paymentAmount == 0 &&
            incoming().paymentStatus == 'HARDWARE_TEST') ||
-          (!commandId.matches('^TEST-.*') && isPaymentVerifiedForCommand(incoming(), commandId))
+          (commandId.matches('^QR-CMD-.*') &&
+           incoming().paymentStatus == 'VERIFIED' &&
+           incoming().paymentAmount is number &&
+           incoming().paymentAmount > 0 &&
+           incoming().paymentAmount <= 50000 &&
+           isValidId(incoming().paymentTransactionId)) ||
+          (!commandId.matches('^TEST-.*') && !commandId.matches('^QR-CMD-.*') && isPaymentVerifiedForCommand(incoming(), commandId))
         );
 
       allow update: if isValidId(commandId) &&

@@ -37,7 +37,7 @@ import { PaymentQrModal, getMedicinePrice } from './PaymentQrModal';
 import { DispenseStatusTracker } from './DispenseStatusTracker';
 import { Esp32HardwareGuideModal } from './Esp32HardwareGuideModal';
 import { DispensingCommand, ServoConfig } from '../types/dispensing';
-import { createDispensingCommand } from '../services/dispensingService';
+import { createLocalQrDispenseCommand } from '../services/dispensingService';
 
 interface TriageResultViewProps {
   assessment: TriageAssessment;
@@ -180,7 +180,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     try {
       const command = paymentDetails.command
         ? paymentDetails.command
-        : await createDispensingCommand({
+        : createLocalQrDispenseCommand({
             medicineName: selectedMedicineForDispense.name,
             quantity: dispenseQuantity,
             userId: currentProfile.id,
@@ -190,7 +190,6 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
             customServoConfig: configuredServoConfig
           });
       setActiveDispenseCommand(command);
-      window.scrollTo({ top: 200, behavior: 'smooth' });
     } catch (err: any) {
       setDispenseError(err?.message || 'Unable to authorize ESP32 dispense after payment verification.');
     } finally {
@@ -408,19 +407,6 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
             <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
             <span>{dispenseError}</span>
           </div>
-        )}
-
-        {/* Live Dispensing Status Tracker */}
-        {activeDispenseCommand && (
-          <DispenseStatusTracker
-            command={activeDispenseCommand}
-            onDismiss={() => setActiveDispenseCommand(null)}
-            onOpenHardwareGuide={
-              canAccessEsp32
-                ? () => triggerEsp32(() => setIsHardwareGuideOpen(true))
-                : undefined
-            }
-          />
         )}
 
         {/* IF MILD: Recommend Real OTC Product */}
@@ -763,6 +749,14 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
           patientProfile={currentProfile}
           servoConfig={configuredServoConfig}
           onPaymentSuccess={handlePaymentSuccess}
+        />
+      )}
+
+      {/* Live Dispensing Status Tracker Modal */}
+      {activeDispenseCommand && (
+        <DispenseStatusTracker
+          command={activeDispenseCommand}
+          onDismiss={() => setActiveDispenseCommand(null)}
         />
       )}
 

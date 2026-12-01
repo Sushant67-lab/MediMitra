@@ -182,3 +182,47 @@ export async function verifyServerRazorpayPayment(params: {
   }
   return data;
 }
+
+export async function confirmQrPaymentOrder(params: {
+  transactionId: string;
+  medicineName: string;
+  quantity: number;
+  userId: string;
+  userEmail: string;
+  servoConfig?: Partial<ServoConfig>;
+}): Promise<{
+  transactionId: string;
+  amountInr: number;
+  command: DispensingCommand | null;
+}> {
+  const fallbackAmount = getMedicinePrice(params.medicineName) * Math.max(1, params.quantity || 1);
+  try {
+    const res = await fetch('/api/payments/confirm-qr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json') || !res.ok) {
+      return {
+        transactionId: params.transactionId,
+        amountInr: fallbackAmount,
+        command: null
+      };
+    }
+
+    const data = await res.json();
+    return {
+      transactionId: data?.transactionId || params.transactionId,
+      amountInr: typeof data?.amountInr === 'number' ? data.amountInr : fallbackAmount,
+      command: (data?.command as DispensingCommand) || null
+    };
+  } catch {
+    return {
+      transactionId: params.transactionId,
+      amountInr: fallbackAmount,
+      command: null
+    };
+  }
+}

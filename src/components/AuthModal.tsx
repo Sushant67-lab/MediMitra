@@ -7,6 +7,7 @@ import { UserProfile, AgeCategory, BiologicalSex } from '../types/medical';
 import { saveUserProfileToFirestore } from '../services/firebase';
 import { useLanguage } from '../context/LanguageContext';
 import { getAppStrings } from '../data/appTranslations';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -23,6 +24,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
   const { t, language } = useLanguage();
   const ui = getAppStrings(language);
+  useModalScrollLock(isOpen);
   const [name, setName] = useState(currentProfile.name);
   const [ageCategory, setAgeCategory] = useState<AgeCategory>(currentProfile.ageCategory);
   const [sex, setSex] = useState<BiologicalSex>(currentProfile.sex);
@@ -54,7 +56,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-slate-950/75 backdrop-blur-sm overflow-y-auto overscroll-contain animate-in fade-in duration-200">
       <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-xl border border-slate-100 dark:border-slate-800 overflow-hidden transition-colors">
         {/* Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-teal-700 to-teal-800 text-white flex items-center justify-between">

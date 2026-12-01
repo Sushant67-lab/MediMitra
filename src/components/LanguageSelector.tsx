@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Globe, ChevronDown, Check, X } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { getAppStrings } from '../data/appTranslations';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface LanguageSelectorProps {
   variant?: 'light' | 'dark' | 'transparent';
@@ -18,11 +19,25 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
   const { language, setLanguage, languages, t } = useLanguage();
   const ui = getAppStrings(language);
   const [isOpen, setIsOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
   const [coords, setCoords] = useState<{ top: number; left?: number; right?: number }>({ top: 0, right: 16 });
   const containerRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const desktopMenuRef = useRef<HTMLDivElement>(null);
+
+  useModalScrollLock(isOpen && isMobileViewport);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const update = () => setIsMobileViewport(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
 
   const currentOption = languages.find(l => l.code === language) || languages[0];
 
@@ -101,7 +116,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
         <>
           {/* Mobile Full-Visibility Language Sheet (< 640px) - Never clipped by parent overflow */}
           <div
-            className="sm:hidden fixed inset-0 z-[200] bg-slate-900/60 backdrop-blur-xs flex items-end justify-center p-3 pb-5"
+            className="sm:hidden fixed inset-0 z-[200] bg-slate-900/60 backdrop-blur-sm overscroll-contain flex items-end justify-center p-3 pb-5"
             onClick={() => setIsOpen(false)}
           >
             <div

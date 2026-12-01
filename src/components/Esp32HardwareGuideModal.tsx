@@ -22,6 +22,7 @@ import {
   DEFAULT_DEVICE_TOKEN
 } from '../services/dispensingService';
 import { DispenserDevice } from '../types/dispensing';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface Esp32HardwareGuideModalProps {
   isOpen: boolean;
@@ -34,6 +35,7 @@ export const Esp32HardwareGuideModal: React.FC<Esp32HardwareGuideModalProps> = (
 }) => {
   const { language } = useLanguage();
   const ui = getAppStrings(language);
+  useModalScrollLock(isOpen);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [activeTab, setActiveTab] = useState<'wiring' | 'sketch' | 'calibration'>('wiring');
@@ -133,7 +135,7 @@ bool cloudAppLinked = false;
 
 // 4. TIMING INTERVALS
 unsigned long lastPollTime             = 0;
-const unsigned long POLL_INTERVAL_MS        = 2500;
+const unsigned long POLL_INTERVAL_MS        = 1000;
 unsigned long lastHeartbeatTime        = 0;
 const unsigned long HEARTBEAT_INTERVAL_MS   = 10000;
 unsigned long lastReconnectTryTime     = 0;
@@ -560,7 +562,7 @@ void loop() {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-2 sm:p-4 bg-slate-900/65 dark:bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-2 sm:p-4 bg-slate-900/60 dark:bg-slate-950/75 backdrop-blur-sm overflow-y-auto overscroll-contain">
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}

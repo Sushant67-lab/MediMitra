@@ -10,6 +10,7 @@ import {
 import { MedicalRecord, SeverityLevel } from '../types/medical';
 import { useLanguage } from '../context/LanguageContext';
 import { getAppStrings } from '../data/appTranslations';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface MedicalRecordsModalProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ export const MedicalRecordsModal: React.FC<MedicalRecordsModalProps> = ({
 }) => {
   const { t, language } = useLanguage();
   const ui = getAppStrings(language);
+  useModalScrollLock(isOpen);
   const [searchTerm, setSearchTerm] = useState('');
 
   if (!isOpen) return null;
@@ -60,7 +62,7 @@ export const MedicalRecordsModal: React.FC<MedicalRecordsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 dark:bg-slate-950/75 backdrop-blur-sm overscroll-contain animate-in fade-in duration-200">
       <div className="bg-white dark:bg-slate-900 w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden flex flex-col max-h-[85vh] transition-colors">
         {/* Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-teal-700 to-teal-800 text-white flex items-center justify-between">

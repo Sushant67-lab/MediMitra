@@ -88,7 +88,13 @@ function MainApp() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isHardwareGuideOpen, setIsHardwareGuideOpen] = useState(false);
   const [isEsp32PasswordOpen, setIsEsp32PasswordOpen] = useState(false);
-  const [isEsp32Authorized, setIsEsp32Authorized] = useState<boolean>(false);
+  const [isEsp32Authorized, setIsEsp32Authorized] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('medimitra_esp32_operator') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [pendingEsp32Action, setPendingEsp32Action] = useState<(() => void) | null>(null);
 
   const requestEsp32Access = (onGranted: () => void) => {
@@ -112,13 +118,19 @@ function MainApp() {
   }, [currentProfile]);
 
   const handleLogin = (profile: UserProfile, options?: { isEsp32Operator?: boolean }) => {
+    const authorized = Boolean(options?.isEsp32Operator);
     setCurrentProfile(profile);
     setIsAuthenticated(true);
-    setIsEsp32Authorized(Boolean(options?.isEsp32Operator));
+    setIsEsp32Authorized(authorized);
     try {
       localStorage.setItem('curahealth_auth', 'true');
       localStorage.setItem('curahealth_user_email', profile.email);
       localStorage.setItem('curahealth_patient_profile', JSON.stringify(profile));
+      if (authorized) {
+        sessionStorage.setItem('medimitra_esp32_operator', '1');
+      } else {
+        sessionStorage.removeItem('medimitra_esp32_operator');
+      }
     } catch {
       // Non-fatal storage error
     }
@@ -137,6 +149,7 @@ function MainApp() {
       localStorage.removeItem('curahealth_auth');
       localStorage.removeItem('curahealth_patient_profile');
       localStorage.removeItem('curahealth_user_email');
+      sessionStorage.removeItem('medimitra_esp32_operator');
     } catch {
       // Non-fatal storage error
     }
@@ -187,6 +200,7 @@ function MainApp() {
         onOpenHardwareGuide={
           isEsp32Authorized ? () => setIsHardwareGuideOpen(true) : undefined
         }
+        onRequestEsp32Unlock={() => requestEsp32Access(() => setIsHardwareGuideOpen(true))}
       />
 
       {/* Main Views */}
@@ -263,6 +277,11 @@ function MainApp() {
         }}
         onVerified={() => {
           setIsEsp32Authorized(true);
+          try {
+            sessionStorage.setItem('medimitra_esp32_operator', '1');
+          } catch {
+            // Non-fatal storage error
+          }
           setIsEsp32PasswordOpen(false);
           const action = pendingEsp32Action;
           setPendingEsp32Action(null);

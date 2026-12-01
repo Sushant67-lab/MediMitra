@@ -596,6 +596,119 @@ export async function createDispensingCommand(params: {
 }
 
 /**
+ * Create a client-local dispensing command fallback when running on static hosting
+ * without the Express backend (or when Firestore verified tx is unavailable).
+ */
+export function createLocalQrDispenseCommand(params: {
+  medicineName: string;
+  quantity: number;
+  userId: string;
+  userEmail: string;
+  paymentTransactionId: string;
+  paymentAmount: number;
+  customServoConfig?: Partial<ServoConfig>;
+  deviceId?: string;
+}): DispensingCommand {
+  const quantity = Math.max(1, Math.min(10, Math.floor(Number(params.quantity) || 1)));
+  const deviceId = params.deviceId || DEFAULT_DEVICE_ID;
+  const medId = slugifyMedicineName(params.medicineName);
+  const cleanEmail = (params.userEmail || auth.currentUser?.email || 'patient@medimitra.local').trim().toLowerCase().slice(0, 150);
+  const safeUserId = (sanitizeUserId(cleanEmail, params.userId) || 'patient').slice(0, 128);
+  const now = new Date().toISOString();
+
+  return {
+    commandId: `LOCAL-CMD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
+    medicineId: medId,
+    medicineName: params.medicineName.slice(0, 120),
+    requestedQuantity: quantity,
+    cycles: quantity,
+    deviceId,
+    userId: safeUserId,
+    userEmail: cleanEmail,
+    status: 'PENDING',
+    executionResult: 'UPI QR payment confirmed. Command ready for dispenser execution.',
+    servoConfig: {
+      ...DEFAULT_SERVO_CONFIG,
+      ...(params.customServoConfig || {})
+    },
+    paymentTransactionId: params.paymentTransactionId,
+    paymentAmount: params.paymentAmount,
+    paymentStatus: 'VERIFIED',
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+/**
+ * Queue a QR-paid medicine dispensing command directly into Firestore `dispensing_commands`
+ * so the connected physical ESP32 (polling Firestore) dispenses automatically.
+ */
+export async function createQrFirestoreDispenseCommand(params: {
+  medicineName: string;
+  quantity: number;
+  userId: string;
+  userEmail: string;
+  paymentTransactionId: string;
+  paymentAmount: number;
+  customServoConfig?: Partial<ServoConfig>;
+  deviceId?: string;
+}): Promise<DispensingCommand> {
+  const quantity = Math.max(1, Math.min(10, Math.floor(Number(params.quantity) || 1)));
+  const deviceId = params.deviceId || DEFAULT_DEVICE_ID;
+  const medId = slugifyMedicineName(params.medicineName);
+  const cleanEmail = (params.userEmail || auth.currentUser?.email || 'patient@medimitra.local').trim().toLowerCase().slice(0, 150);
+  const safeUserId = (sanitizeUserId(cleanEmail, params.userId) || 'patient').slice(0, 128);
+  const commandId = `QR-CMD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const now = new Date().toISOString();
+
+  const command: DispensingCommand = {
+    commandId,
+    medicineId: medId,
+    medicineName: params.medicineName.slice(0, 120),
+    requestedQuantity: quantity,
+    cycles: quantity,
+    deviceId,
+    userId: safeUserId,
+    userEmail: cleanEmail,
+    status: 'PENDING',
+    executionResult: 'UPI QR payment confirmed. Dispenser activated.',
+    servoConfig: {
+      ...DEFAULT_SERVO_CONFIG,
+      ...(params.customServoConfig || {})
+    },
+    paymentTransactionId: params.paymentTransactionId,
+    paymentAmount: Math.max(1, Math.min(50000, Number(params.paymentAmount) || 1)),
+    paymentStatus: 'VERIFIED',
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, 'dispensing_commands', commandId), command);
+    // Best-effort stock update (non-blocking)
+    void (async () => {
+      try {
+        const invRef = doc(db, 'inventory', medId);
+        const invSnap = await getDoc(invRef);
+        if (invSnap.exists()) {
+          const curData = invSnap.data() as MedicineInventory;
+          await updateDoc(invRef, {
+            availableQuantity: Math.max(0, (curData.availableQuantity || 0) - quantity),
+            reservedQuantity: (curData.reservedQuantity || 0) + quantity,
+            updatedAt: now
+          });
+        }
+      } catch {
+        // Non-fatal inventory sync
+      }
+    })();
+    return command;
+  } catch {
+    return createLocalQrDispenseCommand(params);
+  }
+}
+
+/**
  * Queue a non-inventory Hardware Servo Test command (0° -> 45° -> 0°) directly to Firestore
  * for live ESP32 GPIO 18 motor verification.
  */
@@ -641,6 +754,10 @@ export function subscribeToDispensingCommand(
   onUpdate: (command: DispensingCommand) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (commandId.startsWith('LOCAL-CMD-')) {
+    return () => {};
+  }
+
   if (commandId.startsWith('SRV-CMD-')) {
     let active = true;
     const pollServer = async () => {
@@ -659,18 +776,19 @@ export function subscribeToDispensingCommand(
       }
     };
     void pollServer();
-    const timer = setInterval(pollServer, 1500);
+    const timer = setInterval(pollServer, 800);
     return () => {
       active = false;
       clearInterval(timer);
     };
   }
 
+  let active = true;
   const docRef = doc(db, 'dispensing_commands', commandId);
-  return onSnapshot(
-    docRef, 
+  const unsubSnapshot = onSnapshot(
+    docRef,
     (snap) => {
-      if (snap.exists()) {
+      if (active && snap.exists()) {
         onUpdate(snap.data() as DispensingCommand);
       }
     },
@@ -678,12 +796,67 @@ export function subscribeToDispensingCommand(
       if (onError) onError(err);
     }
   );
+
+  // Fast REST fallback poll so ESP32 updates to Firestore surface immediately even if WebChannel lags
+  const pollFirestoreRest = async () => {
+    if (!active || !firebaseConfig?.projectId || !firebaseConfig?.firestoreDatabaseId) return;
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/dispensing_commands/${encodeURIComponent(commandId)}?key=${firebaseConfig.apiKey}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = await res.json();
+      const fields = json?.fields;
+      if (!fields || !active) return;
+      const status = fields?.status?.stringValue as DispenseStatus | undefined;
+      const executionResult = fields?.executionResult?.stringValue;
+      if (status) {
+        onUpdate({
+          commandId,
+          medicineId: fields?.medicineId?.stringValue || '',
+          medicineName: fields?.medicineName?.stringValue || '',
+          requestedQuantity: Number(fields?.requestedQuantity?.integerValue || 1),
+          cycles: Number(fields?.cycles?.integerValue || 1),
+          deviceId: fields?.deviceId?.stringValue || DEFAULT_DEVICE_ID,
+          userId: fields?.userId?.stringValue || '',
+          userEmail: fields?.userEmail?.stringValue || '',
+          status,
+          executionResult: executionResult || '',
+          servoConfig: {
+            gpioPin: Number(fields?.servoConfig?.mapValue?.fields?.gpioPin?.integerValue || 18),
+            initialAngle: Number(fields?.servoConfig?.mapValue?.fields?.initialAngle?.integerValue || 0),
+            dispenseAngle: Number(fields?.servoConfig?.mapValue?.fields?.dispenseAngle?.integerValue || 45),
+            returnAngle: Number(fields?.servoConfig?.mapValue?.fields?.returnAngle?.integerValue || 0),
+            holdTimeMs: Number(fields?.servoConfig?.mapValue?.fields?.holdTimeMs?.integerValue || 300)
+          },
+          paymentTransactionId: fields?.paymentTransactionId?.stringValue || '',
+          paymentAmount: Number(fields?.paymentAmount?.integerValue || fields?.paymentAmount?.doubleValue || 0),
+          paymentStatus: (fields?.paymentStatus?.stringValue as 'VERIFIED' | 'HARDWARE_TEST') || 'VERIFIED',
+          createdAt: fields?.createdAt?.stringValue || new Date().toISOString(),
+          updatedAt: fields?.updatedAt?.stringValue || new Date().toISOString()
+        });
+      }
+    } catch {
+      // Non-fatal REST fallback
+    }
+  };
+
+  const restTimer = setInterval(pollFirestoreRest, 1000);
+
+  return () => {
+    active = false;
+    unsubSnapshot();
+    clearInterval(restTimer);
+  };
 }
 
 /**
  * Cancel a pending dispensing command and restore inventory
  */
 export async function cancelDispensingCommand(commandId: string): Promise<void> {
+  if (commandId.startsWith('LOCAL-CMD-')) {
+    return;
+  }
+
   if (commandId.startsWith('SRV-CMD-')) {
     const res = await fetch(`/api/dispense/cancel/${encodeURIComponent(commandId)}`, {
       method: 'POST'
@@ -742,10 +915,11 @@ export async function simulatePhysicalServoDispensing(
   onCommandUpdate?: (updated: DispensingCommand) => void
 ): Promise<void> {
   const isServerManaged = commandId.startsWith('SRV-CMD-');
+  const isLocalManaged = commandId.startsWith('LOCAL-CMD-');
   const docRef = doc(db, 'dispensing_commands', commandId);
   let cmd = fallbackCommand;
 
-  if (!isServerManaged) {
+  if (!isServerManaged && !isLocalManaged) {
     try {
       const snap = await getDoc(docRef);
       if (snap.exists()) {
@@ -766,6 +940,7 @@ export async function simulatePhysicalServoDispensing(
   const applyUpdate = async (patch: Partial<DispensingCommand>) => {
     cmd = { ...cmd!, ...patch, updatedAt: new Date().toISOString() };
     if (onCommandUpdate) onCommandUpdate(cmd);
+    if (isLocalManaged) return;
     if (isServerManaged) {
       try {
         await fetch(`/api/dispense/simulate/${encodeURIComponent(commandId)}`, {
@@ -796,18 +971,18 @@ export async function simulatePhysicalServoDispensing(
   });
 
   if (onProgress) onProgress('ESP32 initialized servo at 0°', 0);
-  await new Promise(r => setTimeout(r, 600));
+  await new Promise(r => setTimeout(r, 250));
 
   // Run cycles
   for (let c = 1; c <= cycles; c++) {
     if (onProgress) onProgress(`Cycle ${c}/${cycles}: Rotating servo from 0° to ${angle}°...`, angle);
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 250));
 
     if (onProgress) onProgress(`Cycle ${c}/${cycles}: Holding at ${angle}° for ${holdMs}ms...`, angle);
     await new Promise(r => setTimeout(r, holdMs));
 
     if (onProgress) onProgress(`Cycle ${c}/${cycles}: Returning servo to 0° position...`, 0);
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 250));
   }
 
   // Step 5: Complete & acknowledge

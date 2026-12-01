@@ -16,6 +16,7 @@ import {
   PYTHON_FASTAPI_BACKEND_CODE, 
   POSTGRESQL_SCHEMA_DDL 
 } from '../data/backendPromptBlueprint';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface PromptBlueprintModalProps {
   isOpen: boolean;
@@ -28,6 +29,7 @@ export const PromptBlueprintModal: React.FC<PromptBlueprintModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'prompt' | 'python' | 'sql'>('prompt');
   const [copied, setCopied] = useState<string | null>(null);
+  useModalScrollLock(isOpen);
 
   if (!isOpen) return null;
 
@@ -49,7 +51,7 @@ export const PromptBlueprintModal: React.FC<PromptBlueprintModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm overscroll-contain animate-in fade-in duration-200">
       <div className="bg-slate-900 w-full max-w-4xl rounded-2xl shadow-2xl border border-slate-800 text-slate-100 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Modal Header */}
         <div className="px-6 py-4 bg-slate-800/90 border-b border-slate-700/80 flex items-center justify-between">

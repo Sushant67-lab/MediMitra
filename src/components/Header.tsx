@@ -26,6 +26,7 @@ import { ThemeToggle } from './ThemeToggle';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { getAppStrings } from '../data/appTranslations';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface HeaderProps {
   currentProfile: UserProfile;
@@ -34,6 +35,7 @@ interface HeaderProps {
   onGoHome: () => void;
   onSignOut: () => void;
   onOpenHardwareGuide?: () => void;
+  onRequestEsp32Unlock?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -42,7 +44,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDoctors,
   onGoHome,
   onSignOut,
-  onOpenHardwareGuide
+  onOpenHardwareGuide,
+  onRequestEsp32Unlock
 }) => {
   const { t, language } = useLanguage();
   const { isDark, toggleTheme } = useTheme();
@@ -53,6 +56,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [deviceInfo, setDeviceInfo] = useState<DispenserDevice | null>(null);
   const [, setFreshnessTick] = useState(0);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  useModalScrollLock(isMobileMenuOpen);
 
   useEffect(() => {
     const unsubscribe = subscribeToDeviceStatus(DEFAULT_DEVICE_ID, (device) => {
@@ -94,7 +98,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-teal-100/80 dark:border-slate-800 shadow-xs transition-colors">
-      <div className="max-w-5xl mx-auto px-3 sm:px-6">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6">
         <div className="flex items-center justify-between gap-2 h-16">
           {/* Brand Logo & Title */}
           <div 
@@ -154,12 +158,12 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="hidden md:flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={onOpenHardwareGuide}
-                disabled={!onOpenHardwareGuide}
+                onClick={onOpenHardwareGuide || onRequestEsp32Unlock}
+                disabled={!onOpenHardwareGuide && !onRequestEsp32Unlock}
                 title={connectionTooltip}
                 aria-label={connectionTooltip}
                 className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
-                  onOpenHardwareGuide ? 'cursor-pointer' : 'cursor-default'
+                  onOpenHardwareGuide || onRequestEsp32Unlock ? 'cursor-pointer' : 'cursor-default'
                 } ${
                   isEspOnline
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/80 hover:bg-emerald-100 dark:hover:bg-emerald-900/70'
@@ -223,7 +227,7 @@ export const Header: React.FC<HeaderProps> = ({
         createPortal(
           <AnimatePresence>
             {isMobileMenuOpen && (
-              <div className="md:hidden fixed inset-0 z-[160]">
+              <div className="md:hidden fixed inset-0 z-[160] overscroll-contain">
                 {/* Fading Scrim Backdrop */}
                 <motion.div
                   key="mobile-drawer-backdrop"
@@ -232,7 +236,7 @@ export const Header: React.FC<HeaderProps> = ({
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.18, ease: 'easeOut' }}
                   onClick={() => setIsMobileMenuOpen(false)}
-                  className="fixed inset-0 bg-slate-950/50"
+                  className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm"
                 />
 
                 {/* Sliding Side Drawer Panel */}
@@ -385,14 +389,15 @@ export const Header: React.FC<HeaderProps> = ({
                       {/* ESP32 Hardware Status Row */}
                       <button
                         type="button"
-                        disabled={!onOpenHardwareGuide}
+                        disabled={!onOpenHardwareGuide && !onRequestEsp32Unlock}
                         onClick={() => {
-                          if (!onOpenHardwareGuide) return;
+                          const action = onOpenHardwareGuide || onRequestEsp32Unlock;
+                          if (!action) return;
                           setIsMobileMenuOpen(false);
-                          onOpenHardwareGuide();
+                          action();
                         }}
                         className={`w-full py-3.5 px-1.5 flex items-center justify-between gap-3 text-left rounded-xl transition-colors touch-manipulation ${
-                          onOpenHardwareGuide
+                          onOpenHardwareGuide || onRequestEsp32Unlock
                             ? 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40 cursor-pointer'
                             : 'cursor-default'
                         }`}

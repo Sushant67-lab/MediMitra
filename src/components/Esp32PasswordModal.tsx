@@ -4,6 +4,7 @@ import { Lock, Mail, Cpu, Eye, EyeOff, AlertCircle, X, ShieldCheck } from 'lucid
 import { useLanguage } from '../context/LanguageContext';
 import { getAppStrings } from '../data/appTranslations';
 import { verifyEsp32OperatorCredentials } from '../services/firebase';
+import { useModalScrollLock } from '../hooks/useModalScrollLock';
 
 interface Esp32PasswordModalProps {
   isOpen: boolean;
@@ -20,6 +21,7 @@ export const Esp32PasswordModal: React.FC<Esp32PasswordModalProps> = ({
 }) => {
   const { language } = useLanguage();
   const ui = getAppStrings(language);
+  useModalScrollLock(isOpen);
 
   const [emailInput, setEmailInput] = useState(defaultEmail);
   const [passwordInput, setPasswordInput] = useState('');
@@ -57,7 +59,7 @@ export const Esp32PasswordModal: React.FC<Esp32PasswordModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/65 dark:bg-slate-950/80 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-slate-950/75 backdrop-blur-sm overscroll-contain">
       <motion.div
         initial={{ opacity: 0, scale: 0.94 }}
         animate={{ opacity: 1, scale: 1 }}
