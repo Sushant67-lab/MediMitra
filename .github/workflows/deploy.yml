@@ -30,7 +30,9 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build Vite application
-        run: npx vite build
+        env:
+          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
+        run: npm run build
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5

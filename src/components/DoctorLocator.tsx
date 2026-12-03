@@ -30,6 +30,7 @@ import {
 import { Doctor, UserLocation, UserProfile } from '../types/medical';
 import {
   fetchGooglePlacesNearbyDoctors,
+  geocodeAreaFallback,
   resolveAndTrackUserLocationByEmail
 } from '../services/realLocationDoctorService';
 import { saveUserLocationByEmail } from '../services/firebase';
@@ -138,7 +139,8 @@ interface AddressSuggestionItem {
   id: string;
   mainText: string;
   secondaryText: string;
-  prediction: google.maps.places.PlacePrediction;
+  prediction?: google.maps.places.PlacePrediction;
+  fallbackLocation?: UserLocation;
 }
 
 export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
@@ -160,6 +162,7 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
   const [bookedDoctorId, setBookedDoctorId] = useState<string | null>(null);
   const [bookedToken, setBookedToken] = useState<number | null>(null);
   const [mapQueryType, setMapQueryType] = useState<'doctor' | 'all_clinics' | 'emergency'>('all_clinics');
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(false);
 
   // Email-tracked Location State
   const [activeLocation, setActiveLocation] = useState<UserLocation | null>(userLocation);
@@ -173,6 +176,12 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
   const [locationSuggestions, setLocationSuggestions] = useState<AddressSuggestionItem[]>([]);
   const [isSearchingAddress, setIsSearchingAddress] = useState<boolean>(false);
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
+
+  useEffect(() => {
+    const onQuota = () => setIsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
 
   const specialties = [
     { id: 'All', label: ui.specAll },
@@ -271,10 +280,10 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
     };
   }, [activeLocation?.latitude, activeLocation?.longitude, placesLib, selectedSpecialty, mapQueryType]);
 
-  // Google Places Autocomplete for setting exact location tied to user's email
+  // Address Autocomplete for setting exact location tied to user's email (Google Places + OSM/Photon fallback for GitHub Pages)
   useEffect(() => {
     const query = locationInput.trim();
-    if (!isEditingLocation || query.length < 2 || !placesLib?.AutocompleteSuggestion) {
+    if (!isEditingLocation || query.length < 2) {
       setLocationSuggestions([]);
       return;
     }
@@ -283,31 +292,36 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
     const timer = window.setTimeout(async () => {
       setIsSearchingAddress(true);
       try {
-        if (!sessionTokenRef.current && placesLib.AutocompleteSessionToken) {
-          sessionTokenRef.current = new placesLib.AutocompleteSessionToken();
-        }
-        const { suggestions } = await placesLib.AutocompleteSuggestion.fetchAutocompleteSuggestions({
-          input: query,
-          ...(sessionTokenRef.current ? { sessionToken: sessionTokenRef.current } : {}),
-          ...(activeLocation
-            ? { origin: { lat: activeLocation.latitude, lng: activeLocation.longitude } }
-            : {}),
-          internalUsageAttributionIds: ATTRIBUTION_IDS
-        });
+        if (placesLib?.AutocompleteSuggestion && !isQuotaExceeded) {
+          if (!sessionTokenRef.current && placesLib.AutocompleteSessionToken) {
+            sessionTokenRef.current = new placesLib.AutocompleteSessionToken();
+          }
+          const { suggestions } = await placesLib.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+            input: query,
+            ...(sessionTokenRef.current ? { sessionToken: sessionTokenRef.current } : {}),
+            ...(activeLocation
+              ? { origin: { lat: activeLocation.latitude, lng: activeLocation.longitude } }
+              : {}),
+            internalUsageAttributionIds: ATTRIBUTION_IDS
+          });
 
-        if (!cancelled) {
-          const items: AddressSuggestionItem[] = [];
-          for (const s of suggestions || []) {
-            if (s.placePrediction) {
-              items.push({
-                id: s.placePrediction.placeId,
-                mainText: s.placePrediction.mainText?.text || s.placePrediction.text?.text || '',
-                secondaryText: s.placePrediction.secondaryText?.text || '',
-                prediction: s.placePrediction
-              });
+          if (!cancelled && Array.isArray(suggestions) && suggestions.length > 0) {
+            const items: AddressSuggestionItem[] = [];
+            for (const s of suggestions) {
+              if (s.placePrediction) {
+                items.push({
+                  id: s.placePrediction.placeId,
+                  mainText: s.placePrediction.mainText?.text || s.placePrediction.text?.text || '',
+                  secondaryText: s.placePrediction.secondaryText?.text || '',
+                  prediction: s.placePrediction
+                });
+              }
+            }
+            if (items.length > 0) {
+              setLocationSuggestions(items.slice(0, 5));
+              return;
             }
           }
-          setLocationSuggestions(items.slice(0, 5));
         }
       } catch (err: any) {
         const raw = String(err?.message || err || '');
@@ -322,58 +336,82 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
         ) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded', { detail: { reason: raw } }));
         }
+      }
+
+      // Free Nominatim + Photon fallback (GitHub Pages / offline key / quota fallback)
+      try {
+        const fallbackList = await geocodeAreaFallback(query);
+        if (!cancelled) {
+          setLocationSuggestions(
+            fallbackList.map((loc, idx) => ({
+              id: `osm-loc-${idx}-${loc.latitude.toFixed(4)}`,
+              mainText: loc.locality || loc.city,
+              secondaryText: loc.formattedAddress || [loc.city, loc.state, loc.country].filter(Boolean).join(', '),
+              fallbackLocation: loc
+            }))
+          );
+        }
+      } catch {
         if (!cancelled) setLocationSuggestions([]);
       } finally {
         if (!cancelled) setIsSearchingAddress(false);
       }
-    }, 250);
+    }, 280);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [locationInput, isEditingLocation, placesLib, activeLocation]);
+  }, [locationInput, isEditingLocation, placesLib, activeLocation, isQuotaExceeded]);
 
   const handleSelectSuggestedLocation = async (item: AddressSuggestionItem) => {
     setIsLoadingLocation(true);
     setLocationErrorMsg(null);
     try {
-      const place = item.prediction.toPlace();
-      await place.fetchFields({
-        fields: ['location', 'displayName', 'formattedAddress', 'addressComponents']
-      });
-      sessionTokenRef.current = null;
+      let pinnedLocation: UserLocation | null = item.fallbackLocation || null;
 
-      const loc = place.location;
-      if (!loc) {
-        throw new Error('Selected place has no coordinates.');
+      if (!pinnedLocation && item.prediction) {
+        const place = item.prediction.toPlace();
+        await place.fetchFields({
+          fields: ['location', 'displayName', 'formattedAddress', 'addressComponents']
+        });
+        sessionTokenRef.current = null;
+
+        const loc = place.location;
+        if (!loc) {
+          throw new Error('Selected place has no coordinates.');
+        }
+
+        const lat = typeof loc.lat === 'function' ? loc.lat() : Number(loc.lat);
+        const lng = typeof loc.lng === 'function' ? loc.lng() : Number(loc.lng);
+
+        const comps = place.addressComponents || [];
+        const findComp = (types: string[]) =>
+          comps.find((c) => c.types?.some((tName) => types.includes(tName)))?.longText || '';
+
+        const locality =
+          findComp(['sublocality_level_1', 'sublocality_level_2', 'sublocality', 'neighborhood']) || item.mainText;
+        const city = findComp(['locality', 'administrative_area_level_2']) || item.mainText || 'Selected City';
+        const state = findComp(['administrative_area_level_1']);
+        const country = findComp(['country']);
+
+        pinnedLocation = {
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: 25,
+          city,
+          locality,
+          state,
+          country,
+          formattedAddress: place.formattedAddress || `${item.mainText}, ${item.secondaryText}`,
+          source: 'autocomplete',
+          updatedAt: new Date().toISOString()
+        };
       }
 
-      const lat = typeof loc.lat === 'function' ? loc.lat() : Number(loc.lat);
-      const lng = typeof loc.lng === 'function' ? loc.lng() : Number(loc.lng);
-
-      const comps = place.addressComponents || [];
-      const findComp = (types: string[]) =>
-        comps.find((c) => c.types?.some((tName) => types.includes(tName)))?.longText || '';
-
-      const locality =
-        findComp(['sublocality_level_1', 'sublocality_level_2', 'sublocality', 'neighborhood']) || item.mainText;
-      const city = findComp(['locality', 'administrative_area_level_2']) || item.mainText || 'Selected City';
-      const state = findComp(['administrative_area_level_1']);
-      const country = findComp(['country']);
-
-      const pinnedLocation: UserLocation = {
-        latitude: lat,
-        longitude: lng,
-        accuracyMeters: 25,
-        city,
-        locality,
-        state,
-        country,
-        formattedAddress: place.formattedAddress || `${item.mainText}, ${item.secondaryText}`,
-        source: 'autocomplete',
-        updatedAt: new Date().toISOString()
-      };
+      if (!pinnedLocation) {
+        throw new Error('Unable to resolve coordinates.');
+      }
 
       const saved = currentProfile.email
         ? await saveUserLocationByEmail(currentProfile.email, pinnedLocation, currentProfile)
@@ -842,12 +880,12 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
           )}
         </div>
 
-        {/* Right Column: Interactive Google Map */}
-        <div className="lg:col-span-6 space-y-4 sticky top-20">
+        {/* Right Column: Interactive Map (Google Maps or OpenStreetMap embed on GitHub Pages / quota fallback) */}
+        <div className="lg:col-span-6 space-y-4 lg:sticky lg:top-20">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <MapIcon className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-              <span>{ui.googleMapsLiveTitle}</span>
+              <span>{MAPS_API_KEY && !isQuotaExceeded ? ui.googleMapsLiveTitle : 'Live Clinic & Hospital Map'}</span>
             </span>
 
             <div className="flex items-center gap-1.5">
@@ -884,8 +922,8 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
             </div>
           </div>
 
-          <div className="bg-slate-100 dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm relative h-96">
-            {MAPS_API_KEY && mapCenter ? (
+          <div className="bg-slate-100 dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm relative h-72 sm:h-96">
+            {MAPS_API_KEY && !isQuotaExceeded && mapCenter ? (
               <GoogleMap
                 mapId="DEMO_MAP_ID"
                 defaultCenter={mapCenter}
@@ -928,6 +966,19 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
                   />
                 ))}
               </GoogleMap>
+            ) : mapCenter ? (
+              <iframe
+                title="Nearby Clinics Map"
+                src={`https://www.openstreetmap.org/export/embed.html?bbox=${
+                  mapCenter.lng - (mapQueryType === 'doctor' ? 0.008 : 0.022)
+                },${mapCenter.lat - (mapQueryType === 'doctor' ? 0.008 : 0.022)},${
+                  mapCenter.lng + (mapQueryType === 'doctor' ? 0.008 : 0.022)
+                },${mapCenter.lat + (mapQueryType === 'doctor' ? 0.008 : 0.022)}&layer=mapnik&marker=${
+                  mapCenter.lat
+                },${mapCenter.lng}`}
+                className="w-full h-full border-0"
+                loading="lazy"
+              />
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
                 <MapPin className="w-6 h-6 text-teal-600 dark:text-teal-400" />

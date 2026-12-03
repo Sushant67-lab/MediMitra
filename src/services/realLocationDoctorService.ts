@@ -44,7 +44,7 @@ export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lo
 
 /**
  * High-accuracy HTML5 Geolocation tracker with brief accuracy refinement
- * to capture the user's true original GPS coordinates (never stale cached positions).
+ * and automatic Wi-Fi/cellular fallback if high-accuracy GPS times out indoors on mobile.
  */
 export function getCurrentBrowserCoordinates(): Promise<{
   latitude: number;
@@ -57,73 +57,97 @@ export function getCurrentBrowserCoordinates(): Promise<{
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (initialPos) => {
-        const initialCoords = {
-          latitude: initialPos.coords.latitude,
-          longitude: initialPos.coords.longitude,
-          accuracyMeters: Math.round(initialPos.coords.accuracy || 0)
-        };
+    const handleSuccess = (initialPos: GeolocationPosition) => {
+      const initialCoords = {
+        latitude: initialPos.coords.latitude,
+        longitude: initialPos.coords.longitude,
+        accuracyMeters: Math.round(initialPos.coords.accuracy || 0)
+      };
 
-        // If already reasonably sharp (<= 120m), return immediately
-        if (!initialCoords.accuracyMeters || initialCoords.accuracyMeters <= 120) {
-          resolve(initialCoords);
-          return;
+      // If already reasonably sharp (<= 150m), return immediately
+      if (!initialCoords.accuracyMeters || initialCoords.accuracyMeters <= 150) {
+        resolve(initialCoords);
+        return;
+      }
+
+      // Otherwise refine briefly via watchPosition for up to 2.5 seconds to get a sharper fix
+      let best = initialCoords;
+      let settled = false;
+      let watchId: number | null = null;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (watchId !== null) {
+          navigator.geolocation.clearWatch(watchId);
         }
+        resolve(best);
+      };
 
-        // Otherwise refine briefly via watchPosition for up to 3 seconds to get a sharper fix
-        let best = initialCoords;
-        let settled = false;
-        let watchId: number | null = null;
+      const timer = window.setTimeout(finish, 2500);
 
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          if (watchId !== null) {
-            navigator.geolocation.clearWatch(watchId);
-          }
-          resolve(best);
-        };
-
-        const timer = window.setTimeout(finish, 3000);
-
-        try {
-          watchId = navigator.geolocation.watchPosition(
-            (pos) => {
-              const acc = Math.round(pos.coords.accuracy || 9999);
-              if (!best.accuracyMeters || acc < best.accuracyMeters) {
-                best = {
-                  latitude: pos.coords.latitude,
-                  longitude: pos.coords.longitude,
-                  accuracyMeters: acc
-                };
-              }
-              if (acc <= 80) {
-                window.clearTimeout(timer);
-                finish();
-              }
-            },
-            () => {
+      try {
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            const acc = Math.round(pos.coords.accuracy || 9999);
+            if (!best.accuracyMeters || acc < best.accuracyMeters) {
+              best = {
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+                accuracyMeters: acc
+              };
+            }
+            if (acc <= 80) {
               window.clearTimeout(timer);
               finish();
-            },
-            {
-              enableHighAccuracy: true,
-              timeout: 3000,
-              maximumAge: 0
             }
-          );
-        } catch {
-          window.clearTimeout(timer);
-          finish();
-        }
-      },
+          },
+          () => {
+            window.clearTimeout(timer);
+            finish();
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: 2500,
+            maximumAge: 0
+          }
+        );
+      } catch {
+        window.clearTimeout(timer);
+        finish();
+      }
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      handleSuccess,
       (error) => {
-        reject(error);
+        // Permission denied (code 1): fail immediately
+        if (error && error.code === 1) {
+          reject(error);
+          return;
+        }
+        // Mobile indoors GPS timeout / unavailable: retry quickly with Wi-Fi/cellular accuracy
+        navigator.geolocation.getCurrentPosition(
+          (coarsePos) => {
+            resolve({
+              latitude: coarsePos.coords.latitude,
+              longitude: coarsePos.coords.longitude,
+              accuracyMeters: Math.round(coarsePos.coords.accuracy || 0)
+            });
+          },
+          (fallbackErr) => {
+            reject(fallbackErr || error);
+          },
+          {
+            enableHighAccuracy: false,
+            timeout: 7000,
+            maximumAge: 60000
+          }
+        );
       },
       {
         enableHighAccuracy: true,
-        timeout: 12000,
+        timeout: 10000,
         maximumAge: 0
       }
     );
@@ -132,7 +156,7 @@ export function getCurrentBrowserCoordinates(): Promise<{
 
 /**
  * Reverse geocode coordinates via server-side Google Geocoding proxy (/api/location/reverse),
- * falling back to Nominatim if proxy is unavailable (e.g., static build).
+ * falling back to Nominatim if proxy is unavailable (e.g., static GitHub Pages build).
  */
 export async function reverseGeocodeCoordinates(
   lat: number,
@@ -147,7 +171,7 @@ export async function reverseGeocodeCoordinates(
   try {
     const proxyRes = await fetch(
       `/api/location/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}`,
-      { signal: AbortSignal.timeout(4500) }
+      { signal: AbortSignal.timeout(3500) }
     );
 
     if (proxyRes.status === 429 && typeof window !== 'undefined') {
@@ -183,7 +207,7 @@ export async function reverseGeocodeCoordinates(
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&zoom=14&addressdetails=1`,
       {
         headers: { 'Accept-Language': 'en' },
-        signal: AbortSignal.timeout(4000)
+        signal: AbortSignal.timeout(4500)
       }
     );
 
@@ -213,11 +237,12 @@ export async function reverseGeocodeCoordinates(
 }
 
 /**
- * Server-proxied IP geolocation fallback (ONLY used if live GPS is blocked AND no saved email location exists)
+ * IP geolocation fallback (ONLY used if live GPS is blocked AND no saved email location exists).
+ * Includes multiple CORS-safe endpoints so static GitHub Pages builds resolve reliably.
  */
 export async function getIpFallbackCoordinates(): Promise<UserLocation | null> {
   try {
-    const res = await fetch('/api/location/ip', { signal: AbortSignal.timeout(4000) });
+    const res = await fetch('/api/location/ip', { signal: AbortSignal.timeout(3000) });
     if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
       const data = await res.json();
       if (Number.isFinite(Number(data?.latitude)) && Number.isFinite(Number(data?.longitude))) {
@@ -235,12 +260,13 @@ export async function getIpFallbackCoordinates(): Promise<UserLocation | null> {
       }
     }
   } catch {
-    // Direct public fallback for static builds without Express server
+    // Static build (GitHub Pages) fallback below
   }
 
-  try {
-    const directRes = await fetch('https://ipwho.is/', { signal: AbortSignal.timeout(3500) });
-    if (directRes.ok) {
+  const providers: Array<() => Promise<UserLocation | null>> = [
+    async () => {
+      const directRes = await fetch('https://ipwho.is/', { signal: AbortSignal.timeout(4000) });
+      if (!directRes.ok) return null;
       const data = await directRes.json();
       if (data?.success !== false && Number.isFinite(Number(data?.latitude)) && Number.isFinite(Number(data?.longitude))) {
         return {
@@ -255,12 +281,161 @@ export async function getIpFallbackCoordinates(): Promise<UserLocation | null> {
           updatedAt: new Date().toISOString()
         };
       }
+      return null;
+    },
+    async () => {
+      const directRes = await fetch('https://ipapi.co/json/', { signal: AbortSignal.timeout(4000) });
+      if (!directRes.ok) return null;
+      const data = await directRes.json();
+      if (Number.isFinite(Number(data?.latitude)) && Number.isFinite(Number(data?.longitude))) {
+        return {
+          latitude: Number(data.latitude),
+          longitude: Number(data.longitude),
+          city: String(data.city || 'Detected City'),
+          locality: String(data.city || ''),
+          state: String(data.region || ''),
+          country: String(data.country_name || data.country || ''),
+          formattedAddress: [data.city, data.region, data.country_name].filter(Boolean).join(', '),
+          source: 'ip',
+          updatedAt: new Date().toISOString()
+        };
+      }
+      return null;
+    },
+    async () => {
+      const directRes = await fetch('https://freeipapi.com/api/json', { signal: AbortSignal.timeout(4000) });
+      if (!directRes.ok) return null;
+      const data = await directRes.json();
+      if (Number.isFinite(Number(data?.latitude)) && Number.isFinite(Number(data?.longitude))) {
+        return {
+          latitude: Number(data.latitude),
+          longitude: Number(data.longitude),
+          city: String(data.cityName || 'Detected City'),
+          locality: String(data.cityName || ''),
+          state: String(data.regionName || ''),
+          country: String(data.countryName || ''),
+          formattedAddress: [data.cityName, data.regionName, data.countryName].filter(Boolean).join(', '),
+          source: 'ip',
+          updatedAt: new Date().toISOString()
+        };
+      }
+      return null;
     }
-  } catch {
-    // Non-fatal fallback
+  ];
+
+  for (const provider of providers) {
+    try {
+      const loc = await provider();
+      if (loc) return loc;
+    } catch {
+      // Try next IP provider
+    }
   }
 
   return null;
+}
+
+/**
+ * Free CORS-enabled area/address search fallback (Nominatim + Photon)
+ * so "Set Exact Area" works on GitHub Pages even without VITE_GOOGLE_MAPS_API_KEY.
+ */
+export async function geocodeAreaFallback(query: string): Promise<UserLocation[]> {
+  const clean = query.trim();
+  if (clean.length < 2) return [];
+
+  const results: UserLocation[] = [];
+  const seen = new Set<string>();
+
+  try {
+    const nominatimRes = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(clean)}`,
+      {
+        headers: { 'Accept-Language': 'en' },
+        signal: AbortSignal.timeout(5000)
+      }
+    );
+    if (nominatimRes.ok) {
+      const list = await nominatimRes.json();
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const lat = Number(item?.lat);
+          const lon = Number(item?.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const addr = item.address || {};
+          const city =
+            addr.city || addr.town || addr.village || addr.county || addr.state_district || item.name || 'Selected Area';
+          const locality = addr.suburb || addr.neighbourhood || addr.road || item.name || city;
+          const state = addr.state || '';
+          const country = addr.country || '';
+          const formattedAddress = String(item.display_name || [locality, city, state, country].filter(Boolean).join(', '));
+          const key = `${lat.toFixed(3)}_${lon.toFixed(3)}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            results.push({
+              latitude: lat,
+              longitude: lon,
+              accuracyMeters: 50,
+              city,
+              locality,
+              state,
+              country,
+              formattedAddress,
+              source: 'autocomplete',
+              updatedAt: new Date().toISOString()
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall through to Photon
+  }
+
+  if (results.length < 3) {
+    try {
+      const photonRes = await fetch(
+        `https://photon.komoot.io/api/?q=${encodeURIComponent(clean)}&limit=5&lang=en`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (photonRes.ok) {
+        const data = await photonRes.json();
+        const features = Array.isArray(data?.features) ? data.features : [];
+        for (const f of features) {
+          const coords = f?.geometry?.coordinates;
+          if (!Array.isArray(coords) || coords.length < 2) continue;
+          const lon = Number(coords[0]);
+          const lat = Number(coords[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const p = f.properties || {};
+          const locality = p.district || p.locality || p.street || p.name || p.city || 'Selected Area';
+          const city = p.city || p.county || p.state || p.name || 'Selected City';
+          const state = p.state || '';
+          const country = p.country || '';
+          const formattedAddress = [p.name, p.district, p.city, state, country].filter(Boolean).join(', ');
+          const key = `${lat.toFixed(3)}_${lon.toFixed(3)}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            results.push({
+              latitude: lat,
+              longitude: lon,
+              accuracyMeters: 50,
+              city,
+              locality,
+              state,
+              country,
+              formattedAddress: formattedAddress || `${city}, ${country}`,
+              source: 'autocomplete',
+              updatedAt: new Date().toISOString()
+            });
+          }
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return results.slice(0, 5);
 }
 
 /**
@@ -268,9 +443,9 @@ export async function getIpFallbackCoordinates(): Promise<UserLocation | null> {
  * Priority:
  * 1. If forceLiveGps=true, always capture fresh GPS, reverse geocode, and save under user's email ID.
  * 2. Otherwise, check saved email-linked location in Firestore + try live GPS:
- *    - If live GPS succeeds and is high-accuracy (<= 500m) OR user hasn't pinned a manual autocomplete address,
+ *    - If live GPS succeeds and is high-accuracy (<= 800m) OR user hasn't pinned a manual autocomplete address,
  *      save & return live GPS coordinates under the user's email ID.
- *    - If live GPS is coarse (> 500m) and user already saved a precise 'autocomplete' address for their email, keep that pin.
+ *    - If live GPS is coarse (> 800m) and user already saved a precise 'autocomplete' address for their email, keep that pin.
  * 3. If GPS is blocked/unavailable, use saved Firestore email location ('saved').
  * 4. Only if neither GPS nor saved email location exists, fall back to coarse IP location ('ip') & save to email.
  */
@@ -455,7 +630,8 @@ function mapGooglePlaceToDoctor(
 /**
  * Fetch real verified nearby clinics, hospitals, and doctors using the modern Google Places JS SDK
  * (`Place.searchNearby` + `Place.searchByText`), anchored strictly to the user's tracked coordinates.
- * Falls back to OpenStreetMap Overpass only if Google Places library is unavailable or empty.
+ * Falls back cleanly to multi-mirror OpenStreetMap Overpass + Photon + Nominatim when Places SDK is
+ * unavailable (e.g. GitHub Pages static build) or returns empty.
  */
 export async function fetchGooglePlacesNearbyDoctors(
   placesLib: google.maps.PlacesLibrary | null,
@@ -547,104 +723,337 @@ export async function fetchGooglePlacesNearbyDoctors(
     }
   }
 
-  return fetchRealNearbyClinicsOsm(lat, lon, radiusMeters);
+  return fetchRealNearbyClinicsOsm(lat, lon, radiusMeters, options);
+}
+
+function classifyOsmSpecialty(name: string, amenityOrKey: string, isHospital: boolean, requestedSpecialty?: string): string {
+  const lower = `${name} ${amenityOrKey}`.toLowerCase();
+  if (lower.includes('pediatric') || lower.includes('paediatric') || lower.includes('child')) {
+    return 'Pediatrician';
+  }
+  if (lower.includes('skin') || lower.includes('derma')) {
+    return 'Dermatologist';
+  }
+  if (lower.includes('ent') || lower.includes('ear') || lower.includes('nose') || lower.includes('throat')) {
+    return 'ENT Specialist';
+  }
+  if (lower.includes('dental') || lower.includes('tooth')) {
+    return 'Dental Clinic';
+  }
+  if (lower.includes('eye') || lower.includes('ophthal')) {
+    return 'Ophthalmologist';
+  }
+  if (lower.includes('ortho')) {
+    return 'Orthopedic Specialist';
+  }
+  if (isHospital) {
+    return requestedSpecialty && requestedSpecialty !== 'All'
+      ? `${requestedSpecialty} & Hospital Care`
+      : 'Multi-Specialty & Emergency Care';
+  }
+  if (requestedSpecialty && requestedSpecialty !== 'All') {
+    return requestedSpecialty;
+  }
+  return 'General Physician & Family Medicine';
+}
+
+function pushUniqueDoctor(list: Doctor[], doc: Doctor) {
+  const norm = doc.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const duplicate = list.some((existing) => {
+    const existingNorm = existing.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const sameName = norm && existingNorm && (existingNorm === norm || existingNorm.includes(norm) || norm.includes(existingNorm));
+    const closeBy = calculateDistanceKm(existing.latitude, existing.longitude, doc.latitude, doc.longitude) < 0.12;
+    return sameName && closeBy;
+  });
+  if (!duplicate) {
+    list.push(doc);
+  }
+}
+
+async function queryPhotonNearbyMedical(
+  lat: number,
+  lon: number,
+  maxDistanceKm: number,
+  requestedSpecialty?: string
+): Promise<Doctor[]> {
+  const queries = ['hospital', 'clinic', 'doctor'];
+  const collected: Doctor[] = [];
+
+  await Promise.all(
+    queries.map(async (q) => {
+      try {
+        const res = await fetch(
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&limit=10&lang=en`,
+          { signal: AbortSignal.timeout(5500) }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        const features = Array.isArray(data?.features) ? data.features : [];
+        for (let idx = 0; idx < features.length; idx++) {
+          const f = features[idx];
+          const coords = f?.geometry?.coordinates;
+          if (!Array.isArray(coords) || coords.length < 2) continue;
+          const elLon = Number(coords[0]);
+          const elLat = Number(coords[1]);
+          if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
+
+          const props = f.properties || {};
+          const osmVal = String(props.osm_value || props.type || '').toLowerCase();
+          const osmKey = String(props.osm_key || '').toLowerCase();
+          const name = String(props.name || '').trim();
+          if (!name) continue;
+
+          // Keep actual healthcare/medical POIs rather than unrelated street names
+          const lowerName = name.toLowerCase();
+          const looksMedical =
+            osmKey === 'amenity' ||
+            osmKey === 'healthcare' ||
+            osmVal === 'hospital' ||
+            osmVal === 'clinic' ||
+            osmVal === 'doctors' ||
+            lowerName.includes('hospital') ||
+            lowerName.includes('clinic') ||
+            lowerName.includes('medical') ||
+            lowerName.includes('dr ') ||
+            lowerName.includes('dr.') ||
+            lowerName.includes('health') ||
+            lowerName.includes('nursing');
+
+          if (!looksMedical) continue;
+
+          const dist = calculateDistanceKm(lat, lon, elLat, elLon);
+          if (dist > maxDistanceKm) continue;
+
+          const isHospital = osmVal === 'hospital' || lowerName.includes('hospital');
+          const emergency24x7 = isHospital || lowerName.includes('emergency') || lowerName.includes('trauma');
+          const fullAddress =
+            [props.housenumber, props.street, props.district || props.locality, props.city || props.county]
+              .filter(Boolean)
+              .join(', ') || 'Verified Local Facility';
+
+          pushUniqueDoctor(collected, {
+            id: `real-photon-${props.osm_id || `${q}-${idx}`}`,
+            name,
+            specialty: classifyOsmSpecialty(name, osmVal, isHospital, requestedSpecialty),
+            hospital: isHospital ? name : `${name} (Clinic)`,
+            address: fullAddress,
+            distanceKm: dist,
+            rating: 0,
+            reviewsCount: 0,
+            nextAvailable: emergency24x7 ? 'Open 24/7 (Emergency & OPD)' : 'Check clinic hours',
+            phone: '',
+            fee: isHospital ? 'Hospital Consultation' : 'Clinic Consultation',
+            emergency24x7,
+            latitude: elLat,
+            longitude: elLon,
+            source: 'osm'
+          });
+        }
+      } catch {
+        // Non-fatal mirror miss
+      }
+    })
+  );
+
+  return collected;
+}
+
+async function queryNominatimNearbyMedical(
+  lat: number,
+  lon: number,
+  maxDistanceKm: number,
+  requestedSpecialty?: string
+): Promise<Doctor[]> {
+  const delta = Math.max(0.06, Math.min(0.18, maxDistanceKm / 111));
+  const viewbox = `${(lon - delta).toFixed(4)},${(lat + delta).toFixed(4)},${(lon + delta).toFixed(4)},${(lat - delta).toFixed(4)}`;
+  const collected: Doctor[] = [];
+
+  for (const term of ['hospital', 'clinic']) {
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&bounded=1&viewbox=${viewbox}&limit=10&q=${encodeURIComponent(term)}`,
+        {
+          headers: { 'Accept-Language': 'en' },
+          signal: AbortSignal.timeout(5500)
+        }
+      );
+      if (!res.ok) continue;
+      const list = await res.json();
+      if (!Array.isArray(list)) continue;
+
+      for (let idx = 0; idx < list.length; idx++) {
+        const item = list[idx];
+        const elLat = Number(item?.lat);
+        const elLon = Number(item?.lon);
+        const name = String(item?.name || '').trim();
+        if (!name || !Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
+
+        const dist = calculateDistanceKm(lat, lon, elLat, elLon);
+        if (dist > maxDistanceKm) continue;
+
+        const addr = item.address || {};
+        const isHospital = item.type === 'hospital' || name.toLowerCase().includes('hospital');
+        const emergency24x7 = isHospital || name.toLowerCase().includes('emergency');
+        const fullAddress =
+          [addr.road, addr.suburb || addr.neighbourhood, addr.city || addr.town || addr.state_district]
+            .filter(Boolean)
+            .join(', ') ||
+          String(item.display_name || 'Verified Local Facility').split(',').slice(0, 3).join(',');
+
+        pushUniqueDoctor(collected, {
+          id: `real-nom-${item.place_id || `${term}-${idx}`}`,
+          name,
+          specialty: classifyOsmSpecialty(name, String(item.type || ''), isHospital, requestedSpecialty),
+          hospital: isHospital ? name : `${name} (Clinic)`,
+          address: fullAddress,
+          distanceKm: dist,
+          rating: 0,
+          reviewsCount: 0,
+          nextAvailable: emergency24x7 ? 'Open 24/7 (Emergency & OPD)' : 'Check clinic hours',
+          phone: '',
+          fee: isHospital ? 'Hospital Consultation' : 'Clinic Consultation',
+          emergency24x7,
+          latitude: elLat,
+          longitude: elLon,
+          source: 'osm'
+        });
+      }
+    } catch {
+      // Continue
+    }
+  }
+
+  return collected;
 }
 
 /**
- * Backup: Fetch real clinics and hospitals from OpenStreetMap Overpass API around user's exact coordinates
+ * Backup: Fetch real clinics and hospitals using multi-mirror OpenStreetMap Overpass API
+ * plus Photon & Nominatim geospatial fallbacks around user's exact coordinates.
+ * Works reliably on mobile networks and static GitHub Pages deployments with zero API keys.
  */
 export async function fetchRealNearbyClinicsOsm(
   lat: number,
   lon: number,
-  radiusMeters: number = 8000
+  radiusMeters: number = 10000,
+  options?: {
+    specialty?: string;
+    symptom?: SymptomCategory;
+    severity?: string;
+  }
 ): Promise<Doctor[]> {
   const overpassQuery = `
-    [out:json][timeout:6];
+    [out:json][timeout:8];
     (
       node["amenity"~"hospital|clinic|doctors"](around:${radiusMeters},${lat},${lon});
       way["amenity"~"hospital|clinic|doctors"](around:${radiusMeters},${lat},${lon});
+      node["healthcare"~"hospital|clinic|doctor|centre"](around:${radiusMeters},${lat},${lon});
+      way["healthcare"~"hospital|clinic|doctor|centre"](around:${radiusMeters},${lat},${lon});
     );
-    out center 18;
+    out center 25;
   `.trim();
 
-  try {
-    const response = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      body: overpassQuery,
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      signal: AbortSignal.timeout(5500)
-    });
+  const overpassMirrors = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
+  ];
 
-    if (response.ok) {
+  const realDoctors: Doctor[] = [];
+
+  for (const endpoint of overpassMirrors) {
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        body: overpassQuery,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        signal: AbortSignal.timeout(7000)
+      });
+
+      if (!response.ok) continue;
       const data = await response.json();
-      if (Array.isArray(data.elements) && data.elements.length > 0) {
-        const realDoctors: Doctor[] = data.elements
-          .filter((el: any) => Boolean(el?.tags?.name || el?.tags?.['name:en']))
-          .map((el: any, index: number) => {
-            const elLat = Number(el.lat || el.center?.lat);
-            const elLon = Number(el.lon || el.center?.lon);
-            const name = el.tags?.name || el.tags?.['name:en'] || 'Medical Clinic';
-            const amenity = el.tags?.amenity || 'clinic';
-            const isHospital = amenity === 'hospital';
-            const emergency24x7 = el.tags?.emergency === 'yes' || isHospital;
+      if (!Array.isArray(data.elements) || data.elements.length === 0) continue;
 
-            let specialty = 'General Physician & Family Medicine';
-            if (
-              el.tags?.healthcare?.includes('pediatric') ||
-              name.toLowerCase().includes('child') ||
-              name.toLowerCase().includes('pediatric')
-            ) {
-              specialty = 'Pediatrician';
-            } else if (name.toLowerCase().includes('skin') || name.toLowerCase().includes('derma')) {
-              specialty = 'Dermatologist';
-            } else if (
-              name.toLowerCase().includes('ent') ||
-              name.toLowerCase().includes('ear') ||
-              name.toLowerCase().includes('throat')
-            ) {
-              specialty = 'ENT Specialist';
-            } else if (isHospital) {
-              specialty = 'Multi-Specialty & Emergency Care';
-            }
+      for (let index = 0; index < data.elements.length; index++) {
+        const el = data.elements[index];
+        const name = el?.tags?.name || el?.tags?.['name:en'];
+        if (!name) continue;
 
-            const street = el.tags?.['addr:street'] || '';
-            const housenumber = el.tags?.['addr:housenumber'] || '';
-            const suburb = el.tags?.['addr:suburb'] || el.tags?.['addr:city'] || '';
-            const fullAddress = [housenumber, street, suburb].filter(Boolean).join(', ') || 'Verified Local Facility';
-            const phone = el.tags?.phone || el.tags?.['contact:phone'] || '';
-            const dist = calculateDistanceKm(lat, lon, elLat, elLon);
+        const elLat = Number(el.lat || el.center?.lat);
+        const elLon = Number(el.lon || el.center?.lon);
+        if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
 
-            return {
-              id: `real-osm-${el.id || index}`,
-              name,
-              specialty,
-              hospital: isHospital ? name : `${name} (Clinic)`,
-              address: fullAddress,
-              distanceKm: dist,
-              rating: 0,
-              reviewsCount: 0,
-              nextAvailable: emergency24x7 ? 'Open 24/7 (Emergency & OPD)' : 'Check clinic hours',
-              phone,
-              fee: isHospital ? 'Hospital Consultation' : 'Clinic Consultation',
-              emergency24x7,
-              latitude: elLat,
-              longitude: elLon,
-              source: 'osm' as const
-            };
-          })
-          .filter((d: Doctor) => Number.isFinite(d.latitude) && Number.isFinite(d.longitude))
-          .sort((a: Doctor, b: Doctor) => a.distanceKm - b.distanceKm);
+        const amenity = el.tags?.amenity || el.tags?.healthcare || 'clinic';
+        const isHospital = amenity === 'hospital' || String(name).toLowerCase().includes('hospital');
+        const emergency24x7 = el.tags?.emergency === 'yes' || isHospital;
 
-        return realDoctors;
+        const specialty = classifyOsmSpecialty(
+          name,
+          `${el.tags?.healthcare || ''} ${el.tags?.['healthcare:speciality'] || ''}`,
+          isHospital,
+          options?.specialty
+        );
+
+        const street = el.tags?.['addr:street'] || '';
+        const housenumber = el.tags?.['addr:housenumber'] || '';
+        const suburb = el.tags?.['addr:suburb'] || el.tags?.['addr:city'] || '';
+        const fullAddress =
+          el.tags?.['addr:full'] ||
+          [housenumber, street, suburb].filter(Boolean).join(', ') ||
+          'Verified Local Facility';
+        const phone = el.tags?.phone || el.tags?.['contact:phone'] || el.tags?.['phone:mobile'] || '';
+        const dist = calculateDistanceKm(lat, lon, elLat, elLon);
+
+        pushUniqueDoctor(realDoctors, {
+          id: `real-osm-${el.id || index}`,
+          name,
+          specialty,
+          hospital: isHospital ? name : `${name} (Clinic)`,
+          address: fullAddress,
+          distanceKm: dist,
+          rating: 0,
+          reviewsCount: 0,
+          nextAvailable: el.tags?.opening_hours || (emergency24x7 ? 'Open 24/7 (Emergency & OPD)' : 'Check clinic hours'),
+          phone,
+          fee: isHospital ? 'Hospital Consultation' : 'Clinic Consultation',
+          emergency24x7,
+          latitude: elLat,
+          longitude: elLon,
+          source: 'osm'
+        });
       }
+
+      if (realDoctors.length > 0) {
+        break;
+      }
+    } catch {
+      // Try next Overpass mirror
     }
-  } catch {
-    // Return empty list rather than hallucinated fake clinics
   }
 
-  return [];
+  const maxKm = Math.max(8, Math.round(radiusMeters / 1000) + 2);
+
+  // If Overpass returned fewer than 4 clinics (or all mirrors timed out), supplement with Photon & Nominatim
+  if (realDoctors.length < 4) {
+    const [photonList, nominatimList] = await Promise.all([
+      queryPhotonNearbyMedical(lat, lon, maxKm, options?.specialty),
+      realDoctors.length < 2
+        ? queryNominatimNearbyMedical(lat, lon, maxKm, options?.specialty)
+        : Promise.resolve([] as Doctor[])
+    ]);
+
+    for (const d of [...photonList, ...nominatimList]) {
+      pushUniqueDoctor(realDoctors, d);
+    }
+  }
+
+  return realDoctors.sort((a, b) => {
+    if (options?.severity === 'emergency' && a.emergency24x7 !== b.emergency24x7) {
+      return a.emergency24x7 ? -1 : 1;
+    }
+    return a.distanceKm - b.distanceKm;
+  });
 }
 
 /**
