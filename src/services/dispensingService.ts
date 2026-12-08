@@ -4,6 +4,8 @@ import {
   setDoc, 
   updateDoc, 
   collection, 
+  query,
+  limit,
   getDocs, 
   onSnapshot, 
   Unsubscribe,
@@ -13,12 +15,19 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, handleFirestoreError, OperationType, sanitizeUserId } from './firebase';
 import type { PaymentTransaction } from './paymentService';
 import { 
+  MEDICINE_STOCK_CATALOG,
+  createDefaultStockItems,
+  slugifyMedicineName
+} from '../data/medicineCatalog';
+import { 
   DispensingCommand, 
   DispenseStatus, 
   MedicineInventory, 
   DispenserDevice,
   ServoConfig 
 } from '../types/dispensing';
+
+export { slugifyMedicineName };
 
 export const DEFAULT_DEVICE_ID = 'ESP32_MEDIMITRA_01';
 export const DEFAULT_DEVICE_TOKEN = 'mm_esp32_sec_key_2025';
@@ -31,166 +40,123 @@ export const DEFAULT_SERVO_CONFIG: ServoConfig = {
   holdTimeMs: 300
 };
 
-// Seed default stock for real commercial OTC medicines & powders
-const DEFAULT_STOCK_ITEMS: MedicineInventory[] = [
-  {
-    medicineId: 'paracetamol',
-    name: 'Dolo 650mg / Crocin Advance 500mg / Calpol',
-    availableQuantity: 45,
-    reservedQuantity: 0,
-    dispensedQuantity: 15,
-    unit: 'tablets',
-    slotNumber: 1,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'cetirizine',
-    name: 'Cetzine 10mg Tablet (GSK)',
-    availableQuantity: 30,
-    reservedQuantity: 0,
-    dispensedQuantity: 8,
-    unit: 'tablets',
-    slotNumber: 2,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'ors',
-    name: 'Electral WHO ORS Powder Sachet 21.8g (FDC)',
-    availableQuantity: 25,
-    reservedQuantity: 0,
-    dispensedQuantity: 4,
-    unit: 'sachets',
-    slotNumber: 3,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'ibuprofen',
-    name: 'Brufen 400mg Tablet (Abbott)',
-    availableQuantity: 25,
-    reservedQuantity: 0,
-    dispensedQuantity: 5,
-    unit: 'tablets',
-    slotNumber: 4,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'antacid',
-    name: 'ENO Fruit Salt Antacid Powder Sachet 5g (GSK)',
-    availableQuantity: 35,
-    reservedQuantity: 0,
-    dispensedQuantity: 12,
-    unit: 'sachets',
-    slotNumber: 5,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'candid',
-    name: 'Candid Dusting Powder 100g (Glenmark)',
-    availableQuantity: 20,
-    reservedQuantity: 0,
-    dispensedQuantity: 3,
-    unit: 'bottles',
-    slotNumber: 6,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'caladryl',
-    name: 'Caladryl Skin Allergy Lotion (Piramal)',
-    availableQuantity: 18,
-    reservedQuantity: 0,
-    dispensedQuantity: 2,
-    unit: 'bottles',
-    slotNumber: 7,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'otrivin',
-    name: 'Otrivin Breathe Clean Saline Nasal Spray (GSK)',
-    availableQuantity: 20,
-    reservedQuantity: 0,
-    dispensedQuantity: 4,
-    unit: 'bottles',
-    slotNumber: 8,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'betadine',
-    name: 'Betadine 5% Povidone-Iodine Ointment 15g',
-    availableQuantity: 22,
-    reservedQuantity: 0,
-    dispensedQuantity: 5,
-    unit: 'tubes',
-    slotNumber: 9,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'bandaid',
-    name: 'Band-Aid Washproof Antiseptic Strips (J&J)',
-    availableQuantity: 40,
-    reservedQuantity: 0,
-    dispensedQuantity: 10,
-    unit: 'packs',
-    slotNumber: 10,
-    updatedAt: new Date().toISOString()
-  },
-  {
-    medicineId: 'strepsils',
-    name: 'Strepsils Honey & Lemon Throat Lozenges (Reckitt)',
-    availableQuantity: 30,
-    reservedQuantity: 0,
-    dispensedQuantity: 6,
-    unit: 'packs',
-    slotNumber: 11,
-    updatedAt: new Date().toISOString()
-  }
-];
+let startupInventorySyncPromise: Promise<MedicineInventory[]> | null = null;
 
 /**
- * Normalize medicine name to a consistent ID
+ * Populate missing medicines and update all medicine quantities in Firestore /inventory
+ * whenever the system starts so stock is never empty or depleted on boot.
  */
-export function slugifyMedicineName(name: string): string {
-  const lower = name.toLowerCase();
-  if (lower.includes('dolo') || lower.includes('paracetamol') || lower.includes('crocin') || lower.includes('calpol')) return 'paracetamol';
-  if (lower.includes('cetzine') || lower.includes('cetirizine')) return 'cetirizine';
-  if (lower.includes('electral') || lower.includes('ors') || lower.includes('rehydration')) return 'ors';
-  if (lower.includes('brufen') || lower.includes('ibuprofen')) return 'ibuprofen';
-  if (lower.includes('eno') || lower.includes('antacid') || lower.includes('gelusil') || lower.includes('digene')) return 'antacid';
-  if (lower.includes('candid') || lower.includes('clotrimazole')) return 'candid';
-  if (lower.includes('caladryl') || lower.includes('calamine')) return 'caladryl';
-  if (lower.includes('otrivin') || lower.includes('saline')) return 'otrivin';
-  if (lower.includes('betadine') || lower.includes('povidone')) return 'betadine';
-  if (lower.includes('band-aid') || lower.includes('bandaid') || lower.includes('band aid')) return 'bandaid';
-  if (lower.includes('strepsils') || lower.includes('lozenge')) return 'strepsils';
-  return lower.replace(/[^a-z0-9]/g, '_').slice(0, 32) || 'general_otc';
+export async function syncInventoryOnStartup(force: boolean = false): Promise<MedicineInventory[]> {
+  if (!force && startupInventorySyncPromise) {
+    return startupInventorySyncPromise;
+  }
+
+  const runSync = async (): Promise<MedicineInventory[]> => {
+    const nowIso = new Date().toISOString();
+    const existingById = new Map<string, Partial<MedicineInventory>>();
+
+    try {
+      const q = query(collection(db, 'inventory'), limit(100));
+      const snap = await getDocs(q);
+      snap.docs.forEach((d) => {
+        existingById.set(d.id, d.data() as Partial<MedicineInventory>);
+      });
+    } catch {
+      // Fallback: continue with per-document writes below
+    }
+
+    const syncedItems: MedicineInventory[] = [];
+
+    for (const entry of MEDICINE_STOCK_CATALOG) {
+      const existing = existingById.get(entry.medicineId);
+      const currentAvail =
+        typeof existing?.availableQuantity === 'number' && Number.isFinite(existing.availableQuantity)
+          ? existing.availableQuantity
+          : 0;
+      const targetQuantity = Math.max(currentAvail, entry.availableQuantity);
+      const preservedDispensed =
+        typeof existing?.dispensedQuantity === 'number' && Number.isFinite(existing.dispensedQuantity) && existing.dispensedQuantity >= 0
+          ? existing.dispensedQuantity
+          : 0;
+
+      const updatedDoc: MedicineInventory = {
+        medicineId: entry.medicineId,
+        name: entry.name,
+        availableQuantity: targetQuantity,
+        reservedQuantity: 0,
+        dispensedQuantity: preservedDispensed,
+        unit: entry.unit,
+        slotNumber: entry.slotNumber,
+        updatedAt: nowIso
+      };
+
+      syncedItems.push(updatedDoc);
+
+      try {
+        await setDoc(doc(db, 'inventory', entry.medicineId), updatedDoc, { merge: true });
+      } catch (error) {
+        if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+          console.error('Firestore inventory startup sync permission warning:', entry.medicineId, error.message);
+        }
+      }
+    }
+
+    return syncedItems;
+  };
+
+  startupInventorySyncPromise = runSync().catch(() => createDefaultStockItems());
+  return startupInventorySyncPromise;
 }
 
 /**
- * Fetch or initialize inventory for a specific medicine
+ * Fetch or initialize/replenish inventory for a specific medicine
  */
 export async function getMedicineInventory(medicineName: string): Promise<MedicineInventory> {
   const medId = slugifyMedicineName(medicineName);
   const docRef = doc(db, 'inventory', medId);
+  const nowIso = new Date().toISOString();
+
+  const catalogMatch = MEDICINE_STOCK_CATALOG.find((i) => i.medicineId === medId);
+  const fallback: MedicineInventory = {
+    medicineId: medId,
+    name: catalogMatch?.name || medicineName.slice(0, 100),
+    availableQuantity: catalogMatch?.availableQuantity ?? 120,
+    reservedQuantity: 0,
+    dispensedQuantity: 0,
+    unit: catalogMatch?.unit ?? 'tablets',
+    slotNumber: catalogMatch?.slotNumber ?? 1,
+    updatedAt: nowIso
+  };
 
   try {
     const snap = await getDoc(docRef);
     if (snap.exists()) {
-      return snap.data() as MedicineInventory;
+      const data = snap.data() as MedicineInventory;
+      if (typeof data.availableQuantity === 'number' && data.availableQuantity > 0) {
+        return data;
+      }
+
+      // Auto-replenish if empty / depleted at 0
+      const replenished: MedicineInventory = {
+        medicineId: medId,
+        name: data.name || fallback.name,
+        availableQuantity: fallback.availableQuantity,
+        reservedQuantity: 0,
+        dispensedQuantity: typeof data.dispensedQuantity === 'number' ? data.dispensedQuantity : 0,
+        unit: data.unit || fallback.unit,
+        slotNumber: typeof data.slotNumber === 'number' ? data.slotNumber : fallback.slotNumber,
+        updatedAt: nowIso
+      };
+      try {
+        await setDoc(docRef, replenished, { merge: true });
+      } catch {
+        // Non-fatal fallback
+      }
+      return replenished;
     }
   } catch {
     // Fall back gracefully to local stock defaults
   }
-
-  // Find or create default
-  const fallback = DEFAULT_STOCK_ITEMS.find(i => i.medicineId === medId) || {
-    medicineId: medId,
-    name: medicineName,
-    availableQuantity: 30,
-    reservedQuantity: 0,
-    dispensedQuantity: 0,
-    unit: 'tablets',
-    slotNumber: 1,
-    updatedAt: new Date().toISOString()
-  };
 
   try {
     await setDoc(docRef, fallback, { merge: true });
@@ -202,26 +168,14 @@ export async function getMedicineInventory(medicineName: string): Promise<Medici
 }
 
 /**
- * Fetch all medicine inventory items
+ * Fetch all medicine inventory items (automatically seeding/updating missing or empty slots)
  */
 export async function getAllInventory(): Promise<MedicineInventory[]> {
   try {
-    const colRef = collection(db, 'inventory');
-    const snap = await getDocs(colRef);
-    if (!snap.empty) {
-      return snap.docs.map(d => d.data() as MedicineInventory);
-    }
+    return await syncInventoryOnStartup();
   } catch {
-    // Graceful fallback to local stock defaults
+    return createDefaultStockItems();
   }
-
-  // Seed default if empty
-  for (const item of DEFAULT_STOCK_ITEMS) {
-    try {
-      await setDoc(doc(db, 'inventory', item.medicineId), item, { merge: true });
-    } catch {}
-  }
-  return DEFAULT_STOCK_ITEMS;
 }
 
 interface HeartbeatAnchor {

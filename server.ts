@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import fs from 'fs';
 import crypto from 'crypto';
+import { MEDICINE_STOCK_CATALOG, slugifyMedicineName } from './src/data/medicineCatalog';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -191,20 +192,93 @@ function authenticateDevice(req: Request, res: Response, next: Function) {
   next();
 }
 
-function slugifyMedicineName(name: string): string {
-  const lower = String(name || '').toLowerCase();
-  if (lower.includes('dolo') || lower.includes('paracetamol') || lower.includes('crocin') || lower.includes('calpol')) return 'paracetamol';
-  if (lower.includes('cetzine') || lower.includes('cetirizine')) return 'cetirizine';
-  if (lower.includes('electral') || lower.includes('ors') || lower.includes('rehydration')) return 'ors';
-  if (lower.includes('brufen') || lower.includes('ibuprofen')) return 'ibuprofen';
-  if (lower.includes('eno') || lower.includes('antacid') || lower.includes('gelusil') || lower.includes('digene')) return 'antacid';
-  if (lower.includes('candid') || lower.includes('clotrimazole')) return 'candid';
-  if (lower.includes('caladryl') || lower.includes('calamine')) return 'caladryl';
-  if (lower.includes('otrivin') || lower.includes('saline')) return 'otrivin';
-  if (lower.includes('betadine') || lower.includes('povidone')) return 'betadine';
-  if (lower.includes('band-aid') || lower.includes('bandaid') || lower.includes('band aid')) return 'bandaid';
-  if (lower.includes('strepsils') || lower.includes('lozenge')) return 'strepsils';
-  return lower.replace(/[^a-z0-9]/g, '_').slice(0, 32) || 'general_otc';
+async function ensureServerInventoryOnStartup(): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existingById = new Map<string, any>();
+
+  try {
+    const invSnap = await getDocs(query(collection(db, 'inventory'), limit(100)));
+    invSnap.docs.forEach((d) => {
+      existingById.set(d.id, d.data());
+    });
+  } catch (err) {
+    console.warn('[MediMitra Inventory] Initial read skipped:', err instanceof Error ? err.message : err);
+  }
+
+  let updatedCount = 0;
+  for (const entry of MEDICINE_STOCK_CATALOG) {
+    const existing = existingById.get(entry.medicineId);
+    const currentAvail =
+      typeof existing?.availableQuantity === 'number' && Number.isFinite(existing.availableQuantity)
+        ? existing.availableQuantity
+        : 0;
+    const targetQuantity = Math.max(currentAvail, entry.availableQuantity);
+    const preservedDispensed =
+      typeof existing?.dispensedQuantity === 'number' && Number.isFinite(existing.dispensedQuantity) && existing.dispensedQuantity >= 0
+        ? existing.dispensedQuantity
+        : 0;
+
+    try {
+      await setDoc(
+        doc(db, 'inventory', entry.medicineId),
+        {
+          medicineId: entry.medicineId,
+          name: entry.name,
+          availableQuantity: targetQuantity,
+          reservedQuantity: 0,
+          dispensedQuantity: preservedDispensed,
+          unit: entry.unit,
+          slotNumber: entry.slotNumber,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      );
+      updatedCount++;
+    } catch (err) {
+      console.warn(`[MediMitra Inventory] Could not sync ${entry.medicineId}:`, err instanceof Error ? err.message : err);
+    }
+  }
+
+  console.log(`[MediMitra Inventory] Synced ${updatedCount}/${MEDICINE_STOCK_CATALOG.length} medicine stock items on startup.`);
+}
+
+async function decrementServerInventoryBestEffort(medicineId: string, medicineName: string, quantity: number): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const catalogEntry = MEDICINE_STOCK_CATALOG.find((item) => item.medicineId === medicineId);
+  const invRef = doc(db, 'inventory', medicineId);
+  try {
+    const snap = await getDoc(invRef);
+    if (snap.exists()) {
+      const cur = snap.data() as any;
+      const curAvail =
+        typeof cur?.availableQuantity === 'number' && cur.availableQuantity > 0
+          ? cur.availableQuantity
+          : catalogEntry?.availableQuantity ?? 120;
+      await updateDoc(invRef, {
+        availableQuantity: Math.max(0, curAvail - quantity),
+        dispensedQuantity: (typeof cur?.dispensedQuantity === 'number' ? cur.dispensedQuantity : 0) + quantity,
+        updatedAt: nowIso
+      });
+    } else {
+      const baseAvail = catalogEntry?.availableQuantity ?? 120;
+      await setDoc(
+        invRef,
+        {
+          medicineId,
+          name: catalogEntry?.name || medicineName.slice(0, 100),
+          availableQuantity: Math.max(0, baseAvail - quantity),
+          reservedQuantity: 0,
+          dispensedQuantity: quantity,
+          unit: catalogEntry?.unit || 'tablets',
+          slotNumber: catalogEntry?.slotNumber || 1,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      );
+    }
+  } catch {
+    // Non-fatal inventory decrement
+  }
 }
 
 const SERVER_MEDICINE_PRICES: Record<string, number> = {
@@ -300,6 +374,8 @@ function issueVerifiedCommandForCheckout(
   ledger.consumedPaymentIds[razorpayPaymentId] = record.transactionId;
   ledger.commands[commandId] = command;
   persistLedger();
+
+  void decrementServerInventoryBestEffort(record.medicineId, record.medicineName, record.quantity);
 
   return command;
 }
@@ -750,6 +826,8 @@ app.post('/api/payments/confirm-qr', (req: Request, res: Response) => {
     ledger.commands[commandId] = command;
     persistLedger();
 
+    void decrementServerInventoryBestEffort(command.medicineId, command.medicineName, command.requestedQuantity);
+
     return res.json({
       confirmed: true,
       transactionId,
@@ -1100,6 +1178,18 @@ app.post('/api/device/ack', authenticateDevice, async (req: Request, res: Respon
   }
 });
 
+app.get('/api/inventory', async (_req: Request, res: Response) => {
+  try {
+    const snap = await getDocs(query(collection(db, 'inventory'), limit(100)));
+    const items = snap.docs
+      .map((d) => d.data())
+      .sort((a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99));
+    return res.json({ items });
+  } catch (error: any) {
+    return res.status(500).json({ error: error?.message || 'Unable to load inventory.' });
+  }
+});
+
 app.get('/api/device/config', (_req: Request, res: Response) => {
   return res.json({
     appName: 'MediMitra Smart Dispenser System',
@@ -1288,6 +1378,8 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   }
+
+  await ensureServerInventoryOnStartup();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[MediMitra Server] Running on http://0.0.0.0:${PORT}`);

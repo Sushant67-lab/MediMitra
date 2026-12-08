@@ -161,6 +161,24 @@ export const DispenseModal: React.FC<DispenseModalProps> = ({
               </p>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/70 text-xs">
+              <span className="font-medium text-emerald-900 dark:text-emerald-200">
+                {ui.dispenserStockLabel}:{' '}
+                {stockInfo ? (
+                  <strong className="font-semibold">
+                    {stockInfo.availableQuantity} {stockInfo.unit} {ui.availableLabel}
+                  </strong>
+                ) : (
+                  <span>{ui.checkingStock}</span>
+                )}
+              </span>
+              {stockInfo && (
+                <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                  {ui.slotBadge} #{stockInfo.slotNumber}
+                </span>
+              )}
+            </div>
+
             {medicine.childDosageNote && (
               <p className="text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 p-2.5 rounded-xl border border-amber-200 dark:border-amber-500/35">
                 <strong>{ui.pediatricNoteLabel}:</strong> {medicine.childDosageNote}

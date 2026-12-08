@@ -28,6 +28,7 @@ import {
   logOutFromFirebase
 } from './services/firebase';
 import { resolveAndTrackUserLocationByEmail } from './services/realLocationDoctorService';
+import { syncInventoryOnStartup } from './services/dispensingService';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
 
@@ -112,6 +113,11 @@ function MainApp() {
     }
   });
   const [pendingEsp32Action, setPendingEsp32Action] = useState<(() => void) | null>(null);
+
+  // Always populate/replenish medicine stock in Firestore when the app starts
+  useEffect(() => {
+    void syncInventoryOnStartup();
+  }, []);
 
   // Listen for Google Maps Platform quota/auth failure notifications (Case A)
   useEffect(() => {
