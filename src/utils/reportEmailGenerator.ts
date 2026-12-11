@@ -1,6 +1,11 @@
 import { TriageAssessment, UserProfile } from '../types/medical';
 import { COMMON_SYMPTOMS } from '../data/medicalKnowledge';
 import { generateReportPdfBase64 } from './reportPdfGenerator';
+import {
+  clearCachedGmailAccessToken,
+  getCachedGmailAccessToken,
+  requestGmailSendToken
+} from '../services/firebase';
 
 export function formatReportText(
   assessment: TriageAssessment,
@@ -64,6 +69,172 @@ This digital summary was prepared by MediMitra for informational triage guidance
   return { subject, body };
 }
 
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function utf8ToBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function utf8ToBase64Url(str: string): string {
+  return utf8ToBase64(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function wrapBase6476(b64: string): string {
+  return b64.replace(/.{1,76}/g, '$&\r\n').trimEnd();
+}
+
+function buildReportHtml(
+  assessment: TriageAssessment,
+  currentProfile: UserProfile,
+  reportId: string
+): string {
+  const symptomInfo = COMMON_SYMPTOMS.find(s => s.id === assessment.primarySymptom) || COMMON_SYMPTOMS[0];
+  const isSevere = assessment.severity === 'emergency' || assessment.severity === 'severe';
+  const patientName = currentProfile.name?.trim() || 'Patient';
+  const badgeBg = isSevere ? '#fef2f2' : '#ecfdf5';
+  const badgeBorder = isSevere ? '#fecaca' : '#a7f3d0';
+  const badgeText = isSevere ? '#991b1b' : '#065f46';
+  const severityHeading = isSevere
+    ? 'SEVERE - IN-PERSON DOCTOR EVALUATION REQUIRED'
+    : 'MILD / BASIC HEALTH PROBLEM - SAFE FOR HOME CARE';
+
+  const otcsHtml = !isSevere && assessment.recommendedOtcs.length > 0
+    ? assessment.recommendedOtcs.slice(0, 6).map((otc) => `
+        <div style="border:1px solid #ccfbf1;background:#f0fdfa;border-radius:10px;padding:12px;margin-bottom:10px;">
+          <div style="font-weight:700;color:#0f172a;font-size:14px;">${escapeHtml(otc.name)}</div>
+          <div style="color:#0f766e;font-size:12px;margin-top:2px;">${escapeHtml(otc.category)}</div>
+          <div style="color:#334155;font-size:13px;margin-top:6px;"><strong>Dosage:</strong> ${escapeHtml(otc.dosageGuide)}</div>
+          ${otc.childDosageNote ? `<div style="color:#b45309;font-size:12px;margin-top:4px;"><strong>Pediatric Note:</strong> ${escapeHtml(otc.childDosageNote)}</div>` : ''}
+          <div style="color:#64748b;font-size:12px;margin-top:4px;"><strong>Caution:</strong> ${escapeHtml(otc.safetyCaution)}</div>
+        </div>
+      `).join('')
+    : '<p style="color:#475569;font-size:13px;margin:0;">No home OTC medications recommended due to severity. Please visit a doctor promptly.</p>';
+
+  const remediesHtml = assessment.homeRemedies.length > 0
+    ? assessment.homeRemedies.slice(0, 3).map((r) => `
+        <li style="margin-bottom:4px;"><strong>${escapeHtml(r.title)}:</strong> ${escapeHtml(r.instructions)}</li>
+      `).join('')
+    : '<li>Drink plenty of warm fluids, water, and oral electrolyte solutions.</li><li>Get adequate rest and monitor symptoms over the next 24-48 hours.</li>';
+
+  const doctorsHtml = assessment.recommendedDoctors.length > 0
+    ? assessment.recommendedDoctors.slice(0, 3).map((d) => `
+        <div style="border:1px solid #e2e8f0;background:#ffffff;border-radius:10px;padding:10px 12px;margin-bottom:8px;">
+          <div style="font-weight:700;color:#0f172a;font-size:13px;">${escapeHtml(d.name)} <span style="font-weight:500;color:#0f766e;">(${escapeHtml(d.specialty)})</span></div>
+          <div style="color:#475569;font-size:12px;margin-top:2px;">${escapeHtml(d.hospital)} • ${escapeHtml(d.distanceKm)} km away</div>
+          <div style="color:#64748b;font-size:12px;margin-top:2px;">${escapeHtml(d.address)}${d.phone ? ` • Phone: ${escapeHtml(d.phone)}` : ''}</div>
+        </div>
+      `).join('')
+    : '<p style="color:#475569;font-size:13px;margin:0;">Consult your nearest general physician or urgent care clinic if symptoms persist.</p>';
+
+  return `<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+    <div style="max-width:640px;margin:20px auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+      <div style="background:#0d9488;color:#ffffff;padding:20px 24px;">
+        <div style="font-size:20px;font-weight:700;">MediMitra Digital Medical Report</div>
+        <div style="font-size:12px;opacity:0.9;margin-top:4px;">Report ID: ${escapeHtml(reportId)} • ${escapeHtml(new Date().toLocaleString())}</div>
+      </div>
+      <div style="padding:20px 24px;">
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;font-size:13px;margin-bottom:16px;">
+          <div><strong>Patient:</strong> ${escapeHtml(patientName)} (${escapeHtml(currentProfile.ageCategory.toUpperCase())}, ${escapeHtml(currentProfile.age)} yrs, ${escapeHtml(currentProfile.sex)})</div>
+          <div style="margin-top:4px;"><strong>Chief Complaint:</strong> ${escapeHtml(symptomInfo.name)}</div>
+        </div>
+
+        <div style="background:${badgeBg};border:1px solid ${badgeBorder};color:${badgeText};border-radius:10px;padding:14px;margin-bottom:18px;">
+          <div style="font-weight:700;font-size:13px;">${severityHeading}</div>
+          <div style="font-size:13px;margin-top:6px;line-height:1.5;">${escapeHtml(assessment.clinicalSummary)}</div>
+        </div>
+
+        <h3 style="font-size:14px;margin:0 0 10px 0;color:#0f172a;">Recommended OTC Medicine / Care</h3>
+        ${otcsHtml}
+
+        <h3 style="font-size:14px;margin:18px 0 8px 0;color:#0f172a;">Supportive Home Care</h3>
+        <ul style="padding-left:18px;margin:0;color:#334155;font-size:13px;line-height:1.5;">
+          ${remediesHtml}
+        </ul>
+
+        <h3 style="font-size:14px;margin:18px 0 8px 0;color:#0f172a;">Recommended Nearby Doctors & Clinics</h3>
+        ${doctorsHtml}
+
+        <div style="border-top:1px solid #e2e8f0;margin-top:20px;padding-top:12px;font-size:11px;color:#64748b;line-height:1.5;">
+          Medical Disclaimer: This summary was generated by MediMitra for informational health guidance. For emergencies, call 112 / 911 or visit the nearest hospital immediately.
+        </div>
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+
+function buildRawMimeEmailBase64Url(params: {
+  recipientEmail: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+  reportId: string;
+  pdfBase64?: string;
+}): string {
+  const safeEmail = params.recipientEmail.replace(/[\r\n]/g, '').trim();
+  const safeSubject = params.subject.replace(/[\r\n]+/g, ' ').trim();
+  const encodedSubject = `=?UTF-8?B?${utf8ToBase64(safeSubject)}?=`;
+  const mixedBoundary = `mm_mixed_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const altBoundary = `mm_alt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const parts: string[] = [
+    `To: ${safeEmail}`,
+    `Subject: ${encodedSubject}`,
+    `MIME-Version: 1.0`,
+    `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
+    ``,
+    `--${mixedBoundary}`,
+    `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+    ``,
+    `--${altBoundary}`,
+    `Content-Type: text/plain; charset="UTF-8"`,
+    `Content-Transfer-Encoding: base64`,
+    ``,
+    wrapBase6476(utf8ToBase64(params.textBody)),
+    ``,
+    `--${altBoundary}`,
+    `Content-Type: text/html; charset="UTF-8"`,
+    `Content-Transfer-Encoding: base64`,
+    ``,
+    wrapBase6476(utf8ToBase64(params.htmlBody)),
+    ``,
+    `--${altBoundary}--`
+  ];
+
+  if (params.pdfBase64) {
+    const cleanPdf = params.pdfBase64.replace(/\s+/g, '');
+    const fileName = `MediMitra_Report_${params.reportId}.pdf`;
+    parts.push(
+      ``,
+      `--${mixedBoundary}`,
+      `Content-Type: application/pdf; name="${fileName}"`,
+      `Content-Disposition: attachment; filename="${fileName}"`,
+      `Content-Transfer-Encoding: base64`,
+      ``,
+      wrapBase6476(cleanPdf)
+    );
+  }
+
+  parts.push(``, `--${mixedBoundary}--`);
+  return utf8ToBase64Url(parts.join('\r\n'));
+}
+
 export interface DirectEmailResult {
   sent: boolean;
   configured: boolean;
@@ -71,19 +242,58 @@ export interface DirectEmailResult {
   error?: string;
 }
 
+export async function checkServerEmailConfigured(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/reports/email-config', { cache: 'no-store' });
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) return false;
+    const data = await res.json();
+    return Boolean(data?.configured);
+  } catch {
+    return false;
+  }
+}
+
+async function sendViaGmailApi(
+  accessToken: string,
+  rawBase64Url: string
+): Promise<{ ok: boolean; status: number; id?: string; error?: string }> {
+  const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ raw: rawBase64Url })
+  });
+
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      error: data?.error?.message || 'Gmail API could not send this message.'
+    };
+  }
+
+  return { ok: true, status: res.status, id: String(data?.id || '') };
+}
+
 /**
- * Immediately sends the medical check-up report + PDF attachment directly via the backend mail service
- * with zero popups, redirects, or additional user steps.
+ * Immediately sends the medical check-up report + PDF attachment directly
+ * via Gmail API or configured server mail transport with zero extra tabs.
  */
 export async function sendReportEmailDirectly(
   assessment: TriageAssessment,
   currentProfile: UserProfile,
   reportId: string,
-  recipientEmail: string
+  recipientEmail: string,
+  options?: { serverConfigured?: boolean; loginHint?: string }
 ): Promise<DirectEmailResult> {
   const cleanEmail = recipientEmail.trim();
   const symptomInfo = COMMON_SYMPTOMS.find(s => s.id === assessment.primarySymptom) || COMMON_SYMPTOMS[0];
   const { subject, body } = formatReportText(assessment, currentProfile, reportId);
+  const htmlBody = buildReportHtml(assessment, currentProfile, reportId);
 
   let pdfBase64: string | undefined;
   try {
@@ -92,77 +302,109 @@ export async function sendReportEmailDirectly(
     pdfBase64 = undefined;
   }
 
-  try {
-    const res = await fetch('/api/reports/send-email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipientEmail: cleanEmail,
-        reportId,
-        subject,
-        textBody: body,
-        pdfBase64,
-        patient: {
-          name: currentProfile.name?.trim() || 'Patient',
-          age: currentProfile.age,
-          ageCategory: currentProfile.ageCategory,
-          sex: currentProfile.sex
-        },
-        report: {
-          symptomName: symptomInfo.name,
-          severity: assessment.severity,
-          clinicalSummary: assessment.clinicalSummary,
-          recommendedOtcs: assessment.recommendedOtcs.slice(0, 6).map((otc) => ({
-            name: otc.name,
-            category: otc.category,
-            dosageGuide: otc.dosageGuide,
-            childDosageNote: otc.childDosageNote || '',
-            safetyCaution: otc.safetyCaution
-          })),
-          recommendedDoctors: assessment.recommendedDoctors.slice(0, 3).map((d) => ({
-            name: d.name,
-            specialty: d.specialty,
-            hospital: d.hospital,
-            distanceKm: d.distanceKm,
-            address: d.address,
-            phone: d.phone
-          })),
-          homeRemedies: assessment.homeRemedies.slice(0, 3).map((r) => ({
-            title: r.title,
-            instructions: r.instructions
-          }))
-        }
-      })
-    });
+  // 1. If server mail transport (Gmail App Password / Resend / SMTP) is configured, send directly from server
+  if (options?.serverConfigured) {
+    try {
+      const res = await fetch('/api/reports/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipientEmail: cleanEmail,
+          reportId,
+          subject,
+          textBody: body,
+          pdfBase64,
+          patient: {
+            name: currentProfile.name?.trim() || 'Patient',
+            age: currentProfile.age,
+            ageCategory: currentProfile.ageCategory,
+            sex: currentProfile.sex
+          },
+          report: {
+            symptomName: symptomInfo.name,
+            severity: assessment.severity,
+            clinicalSummary: assessment.clinicalSummary,
+            recommendedOtcs: assessment.recommendedOtcs.slice(0, 6).map((otc) => ({
+              name: otc.name,
+              category: otc.category,
+              dosageGuide: otc.dosageGuide,
+              childDosageNote: otc.childDosageNote || '',
+              safetyCaution: otc.safetyCaution
+            })),
+            recommendedDoctors: assessment.recommendedDoctors.slice(0, 3).map((d) => ({
+              name: d.name,
+              specialty: d.specialty,
+              hospital: d.hospital,
+              distanceKm: d.distanceKm,
+              address: d.address,
+              phone: d.phone
+            })),
+            homeRemedies: assessment.homeRemedies.slice(0, 3).map((r) => ({
+              title: r.title,
+              instructions: r.instructions
+            }))
+          }
+        })
+      });
 
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      return {
-        sent: false,
-        configured: false,
-        error: 'Direct email dispatch requires the MediMitra server endpoint with mail credentials configured.'
-      };
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json();
+        if (res.ok && data?.sent) {
+          return {
+            sent: true,
+            configured: true,
+            messageId: data.messageId
+          };
+        }
+      }
+    } catch {
+      // Fall through to Gmail API client send below
+    }
+  }
+
+  // 2. Direct client-side Gmail API delivery (uses cached Google token or prompts secure Google email/password sign-in)
+  try {
+    const hint = options?.loginHint || cleanEmail;
+    let token = getCachedGmailAccessToken();
+    if (!token) {
+      token = await requestGmailSendToken(false, hint);
     }
 
-    const data = await res.json();
-    if (!res.ok || !data?.sent) {
+    const raw = buildRawMimeEmailBase64Url({
+      recipientEmail: cleanEmail,
+      subject,
+      textBody: body,
+      htmlBody,
+      reportId,
+      pdfBase64
+    });
+
+    let gmailResult = await sendViaGmailApi(token, raw);
+    if (!gmailResult.ok && (gmailResult.status === 401 || gmailResult.status === 403)) {
+      clearCachedGmailAccessToken();
+      token = await requestGmailSendToken(true, hint);
+      gmailResult = await sendViaGmailApi(token, raw);
+    }
+
+    if (gmailResult.ok) {
       return {
-        sent: false,
-        configured: data?.configured !== false,
-        error: data?.error || 'Could not send report email.'
+        sent: true,
+        configured: true,
+        messageId: gmailResult.id
       };
     }
 
     return {
-      sent: true,
+      sent: false,
       configured: true,
-      messageId: data.messageId
+      error: gmailResult.error || 'Could not send report via Gmail.'
     };
   } catch (err: any) {
     return {
       sent: false,
       configured: true,
-      error: err?.message || 'Network error while sending report email.'
+      error: err?.message || 'Please complete Google sign-in to send the report to your email.'
     };
   }
 }

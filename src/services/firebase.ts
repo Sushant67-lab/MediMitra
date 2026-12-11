@@ -3,6 +3,7 @@ import {
   getAuth, 
   signInWithPopup, 
   GoogleAuthProvider, 
+  onAuthStateChanged,
   signOut as firebaseSignOut
 } from 'firebase/auth';
 import { 
@@ -25,9 +26,61 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 // Initialize Auth
 export const auth = getAuth(app);
 
-// Google Auth Provider
+export const SCOPES = [
+  'https://www.googleapis.com/auth/gmail.send'
+] as const;
+
+// Google Auth Provider with Gmail send scope
 export const googleAuthProvider = new GoogleAuthProvider();
+SCOPES.forEach((scope) => googleAuthProvider.addScope(scope));
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+// In-memory OAuth access token cache (never persisted to localStorage/sessionStorage)
+let cachedGmailAccessToken: string | null = null;
+let isGmailSigningIn = false;
+
+onAuthStateChanged(auth, (user) => {
+  if (!user && !isGmailSigningIn) {
+    cachedGmailAccessToken = null;
+  }
+});
+
+export function getCachedGmailAccessToken(): string | null {
+  return cachedGmailAccessToken;
+}
+
+export function clearCachedGmailAccessToken(): void {
+  cachedGmailAccessToken = null;
+}
+
+export async function requestGmailSendToken(
+  forcePrompt: boolean = false,
+  loginHint?: string
+): Promise<string> {
+  if (!forcePrompt && cachedGmailAccessToken) {
+    return cachedGmailAccessToken;
+  }
+  isGmailSigningIn = true;
+  try {
+    const provider = new GoogleAuthProvider();
+    SCOPES.forEach((scope) => provider.addScope(scope));
+    const cleanHint = (loginHint || '').trim();
+    if (cleanHint && !forcePrompt) {
+      provider.setCustomParameters({ login_hint: cleanHint });
+    } else {
+      provider.setCustomParameters({ prompt: 'select_account' });
+    }
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Could not obtain Gmail send authorization from Google.');
+    }
+    cachedGmailAccessToken = credential.accessToken;
+    return cachedGmailAccessToken;
+  } finally {
+    isGmailSigningIn = false;
+  }
+}
 
 // Connection validation on boot using getDocFromServer
 export async function testConnection(): Promise<boolean> {
@@ -706,7 +759,17 @@ export async function authenticateWithGoogle(
     name?: string;
   }
 ): Promise<UserProfile> {
-  const result = await signInWithPopup(auth, googleAuthProvider);
+  isGmailSigningIn = true;
+  let result;
+  try {
+    result = await signInWithPopup(auth, googleAuthProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedGmailAccessToken = credential.accessToken;
+    }
+  } finally {
+    isGmailSigningIn = false;
+  }
   const user = result.user;
   const cleanEmail = (user.email || '').trim().toLowerCase();
   if (!cleanEmail) {
@@ -833,6 +896,7 @@ export async function saveAssessmentToFirestore(
  * Sign out helper
  */
 export async function logOutFromFirebase(): Promise<void> {
+  cachedGmailAccessToken = null;
   try {
     await firebaseSignOut(auth);
   } catch {

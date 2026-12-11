@@ -11,7 +11,6 @@ import {
   Stethoscope,
   Mail,
   Send,
-  Download,
   FileText,
   ChevronDown,
   ChevronUp,
@@ -27,8 +26,7 @@ import { evaluateTriage, getLocalizedSymptomName } from '../data/medicalKnowledg
 import { ASSESSMENT_TRANSLATIONS } from '../data/assessmentTranslations';
 import { getAppStrings } from '../data/appTranslations';
 import { MediMitraLogo } from './MediMitraLogo';
-import { generateAndDownloadPdf } from '../utils/reportPdfGenerator';
-import { sendReportEmailDirectly } from '../utils/reportEmailGenerator';
+import { checkServerEmailConfigured, sendReportEmailDirectly } from '../utils/reportEmailGenerator';
 import {
   fetchGooglePlacesNearbyDoctors,
   geocodeAreaFallback,
@@ -65,8 +63,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   onOpenDoctors,
   onStartNew,
   canAccessEsp32 = false,
-  onRequestEsp32Access,
-  isSaved
+  onRequestEsp32Access
 }) => {
   const { t, language } = useLanguage();
   const ui = getAppStrings(language);
@@ -140,28 +137,26 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   };
 
   // Email state
-  const [recipientEmail, setRecipientEmail] = useState(() => {
-    if (currentProfile.email) return currentProfile.email;
+  const loginEmail = useMemo(() => {
+    if (currentProfile.email?.trim()) return currentProfile.email.trim();
     try {
-      return localStorage.getItem('curahealth_user_email') || '';
+      return (localStorage.getItem('curahealth_user_email') || '').trim();
     } catch {
       return '';
-    }
-  });
-  const [isReportEmailUnlocked, setIsReportEmailUnlocked] = useState(false);
-
-  useEffect(() => {
-    if (currentProfile.email) {
-      setRecipientEmail(currentProfile.email);
     }
   }, [currentProfile.email]);
 
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailDispatched, setEmailDispatched] = useState<boolean>(false);
   const [emailError, setEmailError] = useState<string | null>(null);
-  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
-  const [pdfDownloaded, setPdfDownloaded] = useState(false);
+  const [serverEmailConfigured, setServerEmailConfigured] = useState(false);
   const [showFullReportPreview, setShowFullReportPreview] = useState(false);
+
+  useEffect(() => {
+    checkServerEmailConfigured()
+      .then(setServerEmailConfigured)
+      .catch(() => setServerEmailConfigured(false));
+  }, []);
 
   // Real email-linked location & doctors state (never seeded with hardcoded SF clinics)
   const [activeLocation, setActiveLocation] = useState<UserLocation | null>(userLocation);
@@ -470,22 +465,8 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     }
   };
 
-  const handleDownloadPdf = () => {
-    setIsDownloadingPdf(true);
-    try {
-      generateAndDownloadPdf(getEnglishAssessment(), currentProfile, reportId, recipientEmail);
-      setPdfDownloaded(true);
-      setTimeout(() => setPdfDownloaded(false), 4000);
-    } catch {
-      // Non-fatal PDF fallback
-    } finally {
-      setIsDownloadingPdf(false);
-    }
-  };
-
-  const handleSendEmail = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const targetEmail = recipientEmail.trim();
+  const handleSendEmail = async () => {
+    const targetEmail = loginEmail.trim();
     if (!targetEmail || isSendingEmail) return;
 
     setIsSendingEmail(true);
@@ -494,7 +475,10 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     onSaveRecord(displayAssessment);
 
     const engAssessment = getEnglishAssessment();
-    const result = await sendReportEmailDirectly(engAssessment, currentProfile, reportId, targetEmail);
+    const result = await sendReportEmailDirectly(engAssessment, currentProfile, reportId, targetEmail, {
+      serverConfigured: serverEmailConfigured,
+      loginHint: targetEmail
+    });
 
     setIsSendingEmail(false);
     if (result.sent) {
@@ -794,48 +778,25 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
           </div>
 
           <p className="text-xs text-slate-600 dark:text-slate-300 font-normal">
-            {currentProfile.email ? (
+            {loginEmail ? (
               <>
                 {t.sendReportEmailSubtitle}:{' '}
-                <strong className="text-teal-900 dark:text-teal-200 font-semibold">{currentProfile.email}</strong>.
+                <strong className="text-teal-900 dark:text-teal-200 font-semibold">{loginEmail}</strong>.
               </>
             ) : (
               t.sendReportEmailSubtitle
             )}
           </p>
 
-          <form onSubmit={handleSendEmail} autoComplete="off" className="flex flex-col sm:flex-row items-center gap-2 pt-1">
-            <div className="relative flex-1 w-full">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                inputMode="email"
-                name="report_recipient_contact"
-                required
-                readOnly={!isReportEmailUnlocked}
-                onPointerDown={() => setIsReportEmailUnlocked(true)}
-                onFocus={() => setIsReportEmailUnlocked(true)}
-                value={recipientEmail}
-                onChange={(e) => {
-                  setRecipientEmail(e.target.value);
-                  if (emailDispatched) setEmailDispatched(false);
-                  if (emailError) setEmailError(null);
-                }}
-                placeholder={ui.enterEmailPlaceholder}
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                aria-autocomplete="none"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
-                className="w-full pl-9 pr-3 py-2.5 text-xs font-medium rounded-xl border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600 dark:focus:border-teal-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400"
-              />
+          <div className="flex flex-col sm:flex-row items-center gap-2 pt-1">
+            <div className="flex items-center gap-2.5 flex-1 w-full px-3.5 py-2.5 rounded-xl border border-teal-200/80 dark:border-teal-800 bg-white/90 dark:bg-slate-800/90 text-xs font-medium text-slate-900 dark:text-white select-all">
+              <Mail className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+              <span className="truncate">{loginEmail || 'No login email found'}</span>
             </div>
             <button
-              type="submit"
-              disabled={isSendingEmail || !recipientEmail.trim()}
+              type="button"
+              onClick={handleSendEmail}
+              disabled={isSendingEmail || !loginEmail}
               className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer shrink-0"
             >
               {isSendingEmail ? (
@@ -850,7 +811,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                 </>
               )}
             </button>
-          </form>
+          </div>
 
           {emailDispatched && (
             <motion.div
@@ -860,7 +821,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
             >
               <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
-                <span className="font-semibold block">{ui.reportDispatchedTitle(recipientEmail)}</span>
+                <span className="font-semibold block">{ui.reportDispatchedTitle(loginEmail)}</span>
                 <span className="text-[11px] text-emerald-800 dark:text-emerald-300 block">
                   {ui.reportDispatchedSub}
                 </span>
@@ -872,9 +833,9 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
             <motion.div
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
-              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2.5"
+              className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5"
             >
-              <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <Mail className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <span>{emailError}</span>
             </motion.div>
           )}
@@ -1231,7 +1192,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                     <span className="text-[10px] text-slate-500 dark:text-slate-400">{ui.previewCaseRef} #{reportId}</span>
                   </div>
                   <div><strong>{ui.patientLabel}:</strong> {localizedPatientName} ({localizedAgeCategory}, {currentProfile.age}{ui.yearsShort}, {localizedSex})</div>
-                  <div><strong>{ui.previewEmailDispatched}:</strong> {recipientEmail || '-'}</div>
+                  <div><strong>{ui.previewEmailDispatched}:</strong> {loginEmail || '-'}</div>
                   <div><strong>{ui.chiefComplaintLabel}:</strong> {localizedSymptomName}</div>
                   <div><strong>{ui.previewTriageLevel}:</strong> {getLocalizedSeverityLabel()}</div>
                   <div><strong>{ui.previewSummary}:</strong> {displayAssessment.clinicalSummary}</div>
@@ -1246,49 +1207,25 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
         </div>
 
         {/* Bottom Actions */}
-        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2">
+          {needsDoctorEvaluation && (
             <button
-              onClick={handleDownloadPdf}
-              disabled={isDownloadingPdf}
-              className="text-xs font-semibold px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{isDownloadingPdf ? ui.generatingPdf : pdfDownloaded ? ui.pdfDownloaded : t.downloadPdfBtn}</span>
-            </button>
-
-            <button
-              onClick={() => onSaveRecord(displayAssessment)}
-              className={`text-xs font-medium px-3.5 py-2.5 rounded-xl transition-all cursor-pointer ${
-                isSaved
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+              onClick={onOpenDoctors}
+              className={`px-4 py-2.5 rounded-xl border font-semibold text-xs transition-colors cursor-pointer ${
+                isSevere
+                  ? 'border-rose-600 dark:border-rose-500 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50'
+                  : 'border-teal-600 dark:border-teal-500 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50'
               }`}
             >
-              {isSaved ? ui.savedBtn : ui.saveSummaryBtn}
+              {t.nearestDoctors}
             </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {needsDoctorEvaluation && (
-              <button
-                onClick={onOpenDoctors}
-                className={`px-4 py-2.5 rounded-xl border font-semibold text-xs transition-colors cursor-pointer ${
-                  isSevere
-                    ? 'border-rose-600 dark:border-rose-500 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50'
-                    : 'border-teal-600 dark:border-teal-500 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50'
-                }`}
-              >
-                {t.nearestDoctors}
-              </button>
-            )}
-            <button
-              onClick={onStartNew}
-              className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-semibold text-xs shadow-xs transition-colors cursor-pointer"
-            >
-              {t.startNewCheckupBtn}
-            </button>
-          </div>
+          )}
+          <button
+            onClick={onStartNew}
+            className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-semibold text-xs shadow-xs transition-colors cursor-pointer"
+          >
+            {t.startNewCheckupBtn}
+          </button>
         </div>
       </div>
 
