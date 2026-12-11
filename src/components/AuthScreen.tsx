@@ -156,9 +156,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setTimeout(() => {
         onLogin(user, { isEsp32Operator: false });
       }, 400);
-    } catch {
+    } catch (err: any) {
       setFirebaseStatus(null);
-      setErrorMessage(ui.googleCancelledError);
+      const msg = String(err?.message || '');
+      setErrorMessage(msg.includes('Authorized domains') ? msg : ui.googleCancelledError);
     } finally {
       setIsLoading(false);
     }
