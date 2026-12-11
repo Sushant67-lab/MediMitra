@@ -2,12 +2,12 @@ import { jsPDF } from 'jspdf';
 import { TriageAssessment, UserProfile } from '../types/medical';
 import { COMMON_SYMPTOMS } from '../data/medicalKnowledge';
 
-export function generateAndDownloadPdf(
+function buildReportPdfDoc(
   assessment: TriageAssessment,
   currentProfile: UserProfile,
   reportId: string,
   userEmail: string
-): void {
+): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -18,10 +18,7 @@ export function generateAndDownloadPdf(
   const isSevere = assessment.severity === 'emergency' || assessment.severity === 'severe';
 
   // Palette
-  const primaryTeal = [13, 148, 136]; // #0d9488
   const darkSlate = [15, 23, 42]; // #0f172a
-  const softGray = [100, 116, 139]; // #64748b
-  const lightBg = [240, 253, 250]; // #f0fdfa
 
   let y = 14;
 
@@ -195,6 +192,27 @@ export function generateAndDownloadPdf(
     { maxWidth: 186 }
   );
 
-  // Trigger real file download
+  return doc;
+}
+
+export function generateAndDownloadPdf(
+  assessment: TriageAssessment,
+  currentProfile: UserProfile,
+  reportId: string,
+  userEmail: string
+): void {
+  const doc = buildReportPdfDoc(assessment, currentProfile, reportId, userEmail);
   doc.save(`MediMitra_Report_${reportId}.pdf`);
+}
+
+export function generateReportPdfBase64(
+  assessment: TriageAssessment,
+  currentProfile: UserProfile,
+  reportId: string,
+  userEmail: string
+): string {
+  const doc = buildReportPdfDoc(assessment, currentProfile, reportId, userEmail);
+  const dataUri = doc.output('datauristring');
+  const commaIdx = dataUri.indexOf(',');
+  return commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
 }

@@ -28,13 +28,13 @@ import { ASSESSMENT_TRANSLATIONS } from '../data/assessmentTranslations';
 import { getAppStrings } from '../data/appTranslations';
 import { MediMitraLogo } from './MediMitraLogo';
 import { generateAndDownloadPdf } from '../utils/reportPdfGenerator';
-import { openGmailCompose, openNativeMailto } from '../utils/reportEmailGenerator';
+import { sendReportEmailDirectly } from '../utils/reportEmailGenerator';
 import {
   fetchGooglePlacesNearbyDoctors,
   geocodeAreaFallback,
   resolveAndTrackUserLocationByEmail
 } from '../services/realLocationDoctorService';
-import { saveUserLocationByEmail } from '../services/firebase';
+import { saveUserLocationByEmail, saveAssessmentToFirestore } from '../services/firebase';
 import { useLanguage } from '../context/LanguageContext';
 import { DispenseModal } from './DispenseModal';
 import { PaymentQrModal, getMedicinePrice } from './PaymentQrModal';
@@ -140,7 +140,14 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   };
 
   // Email state
-  const [recipientEmail, setRecipientEmail] = useState(currentProfile.email || '');
+  const [recipientEmail, setRecipientEmail] = useState(() => {
+    if (currentProfile.email) return currentProfile.email;
+    try {
+      return localStorage.getItem('curahealth_user_email') || '';
+    } catch {
+      return '';
+    }
+  });
   const [isReportEmailUnlocked, setIsReportEmailUnlocked] = useState(false);
 
   useEffect(() => {
@@ -151,6 +158,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
 
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailDispatched, setEmailDispatched] = useState<boolean>(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [pdfDownloaded, setPdfDownloaded] = useState(false);
   const [showFullReportPreview, setShowFullReportPreview] = useState(false);
@@ -475,24 +483,32 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     }
   };
 
-  const handleSendEmail = (e?: React.FormEvent) => {
+  const handleSendEmail = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!recipientEmail.trim()) return;
+    const targetEmail = recipientEmail.trim();
+    if (!targetEmail || isSendingEmail) return;
 
     setIsSendingEmail(true);
+    setEmailError(null);
+    setEmailDispatched(false);
     onSaveRecord(displayAssessment);
 
     const engAssessment = getEnglishAssessment();
-    try {
-      openGmailCompose(engAssessment, currentProfile, reportId, recipientEmail);
-    } catch {
-      openNativeMailto(engAssessment, currentProfile, reportId, recipientEmail);
-    }
+    const result = await sendReportEmailDirectly(engAssessment, currentProfile, reportId, targetEmail);
 
-    setTimeout(() => {
-      setIsSendingEmail(false);
+    setIsSendingEmail(false);
+    if (result.sent) {
       setEmailDispatched(true);
-    }, 600);
+      if (currentProfile?.id) {
+        void saveAssessmentToFirestore(currentProfile.id, displayAssessment, currentProfile, {
+          emailSentTo: targetEmail,
+          emailSentAt: new Date().toISOString(),
+          reportId
+        });
+      }
+    } else {
+      setEmailError(result.error || 'Unable to send report email right now.');
+    }
   };
 
   const homeTips = ASSESSMENT_TRANSLATIONS[language]?.simpleTips || ASSESSMENT_TRANSLATIONS.en.simpleTips;
@@ -800,7 +816,11 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                 onPointerDown={() => setIsReportEmailUnlocked(true)}
                 onFocus={() => setIsReportEmailUnlocked(true)}
                 value={recipientEmail}
-                onChange={(e) => setRecipientEmail(e.target.value)}
+                onChange={(e) => {
+                  setRecipientEmail(e.target.value);
+                  if (emailDispatched) setEmailDispatched(false);
+                  if (emailError) setEmailError(null);
+                }}
                 placeholder={ui.enterEmailPlaceholder}
                 autoComplete="off"
                 autoCorrect="off"
@@ -845,6 +865,17 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                   {ui.reportDispatchedSub}
                 </span>
               </div>
+            </motion.div>
+          )}
+
+          {emailError && (
+            <motion.div
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2.5"
+            >
+              <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <span>{emailError}</span>
             </motion.div>
           )}
         </div>

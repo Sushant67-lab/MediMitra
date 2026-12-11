@@ -52,6 +52,9 @@
         "primarySymptom": { "type": "string", "maxLength": 64 },
         "severity": { "type": "string", "enum": ["mild", "moderate", "severe", "emergency"] },
         "clinicalSummary": { "type": "string", "maxLength": 2000 },
+        "reportId": { "type": "string", "maxLength": 64 },
+        "emailSentTo": { "type": "string", "maxLength": 150 },
+        "emailSentAt": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },

@@ -17,12 +17,14 @@ import {
 } from 'firebase/firestore';
 import fs from 'fs';
 import crypto from 'crypto';
+import nodemailer from 'nodemailer';
 import { MEDICINE_STOCK_CATALOG, slugifyMedicineName } from './src/data/medicineCatalog';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({
+  limit: '2mb',
   verify: (req: any, _res, buf) => {
     req.rawBody = buf;
   }
@@ -1359,6 +1361,326 @@ app.get('/api/location/ip', async (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Unable to determine approximate IP location.' });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'IP location lookup failed.' });
+  }
+});
+
+// -------------------------------------------------------------
+// DIRECT MEDICAL REPORT EMAIL DISPATCH (ZERO EXTRA PROCEDURE)
+// -------------------------------------------------------------
+
+const emailRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkEmailRateLimit(ipKey: string): boolean {
+  const now = Date.now();
+  const entry = emailRateMap.get(ipKey);
+  if (!entry || now > entry.resetAt) {
+    emailRateMap.set(ipKey, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 12) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getEmailProviderConfig(): {
+  configured: boolean;
+  provider: 'resend' | 'smtp' | 'gmail' | null;
+} {
+  if ((process.env.RESEND_API_KEY || '').trim()) {
+    return { configured: true, provider: 'resend' };
+  }
+  if (
+    (process.env.SMTP_HOST || '').trim() &&
+    (process.env.SMTP_USER || '').trim() &&
+    (process.env.SMTP_PASS || '').trim()
+  ) {
+    return { configured: true, provider: 'smtp' };
+  }
+  if ((process.env.GMAIL_USER || '').trim() && (process.env.GMAIL_APP_PASSWORD || '').trim()) {
+    return { configured: true, provider: 'gmail' };
+  }
+  return { configured: false, provider: null };
+}
+
+function buildReportEmailHtml(params: {
+  reportId: string;
+  recipientEmail: string;
+  patientName: string;
+  age: number | string;
+  ageCategory: string;
+  sex: string;
+  symptomName: string;
+  severity: string;
+  clinicalSummary: string;
+  recommendedOtcs: any[];
+  recommendedDoctors: any[];
+  homeRemedies: any[];
+}): string {
+  const isSevere = params.severity === 'emergency' || params.severity === 'severe';
+  const badgeBg = isSevere ? '#fef2f2' : '#ecfdf5';
+  const badgeBorder = isSevere ? '#fecaca' : '#a7f3d0';
+  const badgeText = isSevere ? '#991b1b' : '#065f46';
+  const severityHeading = isSevere
+    ? 'SEVERE - IN-PERSON DOCTOR EVALUATION REQUIRED'
+    : 'MILD / BASIC HEALTH PROBLEM - SAFE FOR HOME CARE';
+
+  const otcsHtml = !isSevere && Array.isArray(params.recommendedOtcs) && params.recommendedOtcs.length > 0
+    ? params.recommendedOtcs.slice(0, 6).map((otc) => `
+        <div style="border:1px solid #ccfbf1;background:#f0fdfa;border-radius:10px;padding:12px;margin-bottom:10px;">
+          <div style="font-weight:700;color:#0f172a;font-size:14px;">${escapeHtml(otc?.name)}</div>
+          <div style="color:#0f766e;font-size:12px;margin-top:2px;">${escapeHtml(otc?.category)}</div>
+          <div style="color:#334155;font-size:13px;margin-top:6px;"><strong>Dosage:</strong> ${escapeHtml(otc?.dosageGuide)}</div>
+          ${otc?.childDosageNote ? `<div style="color:#b45309;font-size:12px;margin-top:4px;"><strong>Pediatric Note:</strong> ${escapeHtml(otc.childDosageNote)}</div>` : ''}
+          <div style="color:#64748b;font-size:12px;margin-top:4px;"><strong>Caution:</strong> ${escapeHtml(otc?.safetyCaution)}</div>
+        </div>
+      `).join('')
+    : '<p style="color:#475569;font-size:13px;margin:0;">No home OTC medications recommended due to severity. Please visit a doctor promptly.</p>';
+
+  const remediesHtml = Array.isArray(params.homeRemedies) && params.homeRemedies.length > 0
+    ? params.homeRemedies.slice(0, 3).map((r) => `
+        <li style="margin-bottom:4px;"><strong>${escapeHtml(r?.title)}:</strong> ${escapeHtml(r?.instructions)}</li>
+      `).join('')
+    : '<li>Drink plenty of warm fluids, water, and oral electrolyte solutions.</li><li>Get adequate rest and monitor symptoms over the next 24-48 hours.</li>';
+
+  const doctorsHtml = Array.isArray(params.recommendedDoctors) && params.recommendedDoctors.length > 0
+    ? params.recommendedDoctors.slice(0, 3).map((d) => `
+        <div style="border:1px solid #e2e8f0;background:#ffffff;border-radius:10px;padding:10px 12px;margin-bottom:8px;">
+          <div style="font-weight:700;color:#0f172a;font-size:13px;">${escapeHtml(d?.name)} <span style="font-weight:500;color:#0f766e;">(${escapeHtml(d?.specialty)})</span></div>
+          <div style="color:#475569;font-size:12px;margin-top:2px;">${escapeHtml(d?.hospital)} • ${escapeHtml(d?.distanceKm)} km away</div>
+          <div style="color:#64748b;font-size:12px;margin-top:2px;">${escapeHtml(d?.address)}${d?.phone ? ` • Phone: ${escapeHtml(d.phone)}` : ''}</div>
+        </div>
+      `).join('')
+    : '<p style="color:#475569;font-size:13px;margin:0;">Consult your nearest general physician or urgent care clinic if symptoms persist.</p>';
+
+  return `<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+    <div style="max-width:640px;margin:20px auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+      <div style="background:#0d9488;color:#ffffff;padding:20px 24px;">
+        <div style="font-size:20px;font-weight:700;">MediMitra Digital Medical Report</div>
+        <div style="font-size:12px;opacity:0.9;margin-top:4px;">Report ID: ${escapeHtml(params.reportId)} • ${escapeHtml(new Date().toLocaleString())}</div>
+      </div>
+      <div style="padding:20px 24px;">
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;font-size:13px;margin-bottom:16px;">
+          <div><strong>Patient:</strong> ${escapeHtml(params.patientName)} (${escapeHtml(params.ageCategory.toUpperCase())}, ${escapeHtml(params.age)} yrs, ${escapeHtml(params.sex)})</div>
+          <div style="margin-top:4px;"><strong>Chief Complaint:</strong> ${escapeHtml(params.symptomName)}</div>
+        </div>
+
+        <div style="background:${badgeBg};border:1px solid ${badgeBorder};color:${badgeText};border-radius:10px;padding:14px;margin-bottom:18px;">
+          <div style="font-weight:700;font-size:13px;">${severityHeading}</div>
+          <div style="font-size:13px;margin-top:6px;line-height:1.5;">${escapeHtml(params.clinicalSummary)}</div>
+        </div>
+
+        <h3 style="font-size:14px;margin:0 0 10px 0;color:#0f172a;">Recommended OTC Medicine / Care</h3>
+        ${otcsHtml}
+
+        <h3 style="font-size:14px;margin:18px 0 8px 0;color:#0f172a;">Supportive Home Care</h3>
+        <ul style="padding-left:18px;margin:0;color:#334155;font-size:13px;line-height:1.5;">
+          ${remediesHtml}
+        </ul>
+
+        <h3 style="font-size:14px;margin:18px 0 8px 0;color:#0f172a;">Recommended Nearby Doctors & Clinics</h3>
+        ${doctorsHtml}
+
+        <div style="border-top:1px solid #e2e8f0;margin-top:20px;padding-top:12px;font-size:11px;color:#64748b;line-height:1.5;">
+          Medical Disclaimer: This summary was generated by MediMitra for informational health guidance. For emergencies, call 112 / 911 or visit the nearest hospital immediately.
+        </div>
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+
+app.get('/api/reports/email-config', (_req: Request, res: Response) => {
+  const cfg = getEmailProviderConfig();
+  return res.json(cfg);
+});
+
+app.post('/api/reports/send-email', async (req: Request, res: Response) => {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const clientIp = forwarded || String(req.socket.remoteAddress || 'unknown');
+  if (!checkEmailRateLimit(clientIp)) {
+    return res.status(429).json({
+      sent: false,
+      configured: true,
+      error: 'Too many email requests in a short time. Please wait a minute and try again.'
+    });
+  }
+
+  const body = req.body || {};
+  const recipientEmail = String(body.recipientEmail || '').trim().slice(0, 150);
+  if (
+    !recipientEmail ||
+    /[\r\n]/.test(recipientEmail) ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)
+  ) {
+    return res.status(400).json({
+      sent: false,
+      configured: true,
+      error: 'Please enter a valid recipient email address.'
+    });
+  }
+
+  const providerCfg = getEmailProviderConfig();
+  if (!providerCfg.configured || !providerCfg.provider) {
+    return res.status(503).json({
+      sent: false,
+      configured: false,
+      error:
+        'Direct automatic email delivery is not configured on the server yet. Add GMAIL_USER and GMAIL_APP_PASSWORD (or RESEND_API_KEY) in Secrets so reports send immediately on one click.'
+    });
+  }
+
+  const rawReportId = String(body.reportId || `MM-${Date.now()}`).trim();
+  const reportId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawReportId) ? rawReportId : `MM-${Date.now()}`;
+  const patient = body.patient || {};
+  const report = body.report || {};
+  const patientName = String(patient.name || 'Patient').trim().slice(0, 100);
+  const symptomName = String(report.symptomName || 'Health Checkup').trim().slice(0, 100);
+  const defaultSubject = `MediMitra Health Report: ${patientName} - ${symptomName} [${reportId}]`;
+  const subject = String(body.subject || defaultSubject).replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+  const textBody = String(body.textBody || '').slice(0, 20000);
+
+  let pdfBase64: string | null = null;
+  if (typeof body.pdfBase64 === 'string' && body.pdfBase64.length > 0) {
+    const cleaned = body.pdfBase64.replace(/\s+/g, '');
+    if (cleaned.length <= 2_800_000 && /^[A-Za-z0-9+/=]+$/.test(cleaned)) {
+      pdfBase64 = cleaned;
+    }
+  }
+
+  const htmlBody = buildReportEmailHtml({
+    reportId,
+    recipientEmail,
+    patientName,
+    age: patient.age ?? '',
+    ageCategory: String(patient.ageCategory || 'adult'),
+    sex: String(patient.sex || ''),
+    symptomName,
+    severity: String(report.severity || 'mild'),
+    clinicalSummary: String(report.clinicalSummary || ''),
+    recommendedOtcs: Array.isArray(report.recommendedOtcs) ? report.recommendedOtcs : [],
+    recommendedDoctors: Array.isArray(report.recommendedDoctors) ? report.recommendedDoctors : [],
+    homeRemedies: Array.isArray(report.homeRemedies) ? report.homeRemedies : []
+  });
+
+  const attachmentName = `MediMitra_Report_${reportId}.pdf`;
+
+  try {
+    if (providerCfg.provider === 'resend') {
+      const apiKey = (process.env.RESEND_API_KEY || '').trim();
+      const fromAddress = (process.env.EMAIL_FROM || 'MediMitra Health <onboarding@resend.dev>').trim();
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [recipientEmail],
+          subject,
+          text: textBody,
+          html: htmlBody,
+          ...(pdfBase64
+            ? {
+                attachments: [
+                  {
+                    filename: attachmentName,
+                    content: pdfBase64
+                  }
+                ]
+              }
+            : {})
+        }),
+        signal: AbortSignal.timeout(12000)
+      });
+
+      const resendData: any = await resendRes.json().catch(() => ({}));
+      if (!resendRes.ok) {
+        return res.status(502).json({
+          sent: false,
+          configured: true,
+          error: resendData?.message || 'Email provider rejected the delivery request.'
+        });
+      }
+
+      return res.json({
+        sent: true,
+        configured: true,
+        provider: 'resend',
+        messageId: String(resendData?.id || '')
+      });
+    }
+
+    let transporter: ReturnType<typeof nodemailer.createTransport>;
+    let fromAddress: string;
+
+    if (providerCfg.provider === 'smtp') {
+      const host = (process.env.SMTP_HOST || '').trim();
+      const port = Number(process.env.SMTP_PORT || 587);
+      const user = (process.env.SMTP_USER || '').trim();
+      const pass = (process.env.SMTP_PASS || '').trim();
+      fromAddress = (process.env.SMTP_FROM || process.env.EMAIL_FROM || `MediMitra Health <${user}>`).trim();
+      transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure: port === 465,
+        auth: { user, pass }
+      });
+    } else {
+      const user = (process.env.GMAIL_USER || '').trim();
+      const pass = (process.env.GMAIL_APP_PASSWORD || '').trim();
+      fromAddress = (process.env.EMAIL_FROM || `MediMitra Health <${user}>`).trim();
+      transporter = nodemailer.createTransport({
+        service: 'gmail',
+        auth: { user, pass }
+      });
+    }
+
+    const info = await transporter.sendMail({
+      from: fromAddress,
+      to: recipientEmail,
+      subject,
+      text: textBody,
+      html: htmlBody,
+      ...(pdfBase64
+        ? {
+            attachments: [
+              {
+                filename: attachmentName,
+                content: Buffer.from(pdfBase64, 'base64'),
+                contentType: 'application/pdf'
+              }
+            ]
+          }
+        : {})
+    });
+
+    return res.json({
+      sent: true,
+      configured: true,
+      provider: providerCfg.provider,
+      messageId: String(info?.messageId || '')
+    });
+  } catch (err: any) {
+    console.error('[MediMitra Email] Direct dispatch error:', err?.message || err);
+    return res.status(502).json({
+      sent: false,
+      configured: true,
+      error: 'Could not deliver the email right now. Please verify the mail credentials and recipient address.'
+    });
   }
 });
 

@@ -799,7 +799,12 @@ export async function authenticateWithGoogle(
 export async function saveAssessmentToFirestore(
   userId: string, 
   assessment: TriageAssessment, 
-  patientProfile: UserProfile
+  patientProfile: UserProfile,
+  emailMeta?: {
+    emailSentTo?: string;
+    emailSentAt?: string;
+    reportId?: string;
+  }
 ): Promise<void> {
   const cleanUserId = sanitizeUserId(patientProfile.email, userId);
   try {
@@ -813,9 +818,12 @@ export async function saveAssessmentToFirestore(
       severity: assessment.severity,
       clinicalSummary: assessment.clinicalSummary || '',
       recommendedOtcs: assessment.recommendedOtcs.map(o => o.name),
+      ...(emailMeta?.reportId ? { reportId: emailMeta.reportId } : {}),
+      ...(emailMeta?.emailSentTo ? { emailSentTo: emailMeta.emailSentTo } : {}),
+      ...(emailMeta?.emailSentAt ? { emailSentAt: emailMeta.emailSentAt } : {}),
       createdAt: assessment.timestamp || new Date().toISOString(),
       updatedAt: new Date().toISOString()
-    });
+    }, { merge: true });
   } catch {
     // Non-fatal offline sync fallback
   }
