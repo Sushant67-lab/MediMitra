@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import dotenv from 'dotenv';
 import express, { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
@@ -1395,23 +1396,38 @@ function escapeHtml(val: unknown): string {
 }
 
 function getResolvedEmailSecrets() {
-  const resendApiKey = (process.env.RESEND_API_KEY || process.env.RESEND_KEY || '').trim();
-  const smtpHost = (process.env.SMTP_HOST || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 587);
-  const smtpUser = (process.env.SMTP_USER || '').trim();
-  const smtpPass = (process.env.SMTP_PASS || '').trim();
-  const gmailUser = (process.env.GMAIL_USER || process.env.EMAIL_USER || '').trim();
+  let fileEnv: Record<string, string> = {};
+  for (const envName of ['.env', '.env.local']) {
+    try {
+      const envPath = path.resolve(envName);
+      if (fs.existsSync(envPath)) {
+        const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
+        fileEnv = { ...fileEnv, ...parsed };
+      }
+    } catch {
+      // Non-fatal env file read error
+    }
+  }
+  const readVar = (name: string) => (process.env[name] || fileEnv[name] || '').trim();
+
+  const resendApiKey = readVar('RESEND_API_KEY') || readVar('RESEND_KEY');
+  const emailFrom = readVar('EMAIL_FROM');
+  const smtpFrom = readVar('SMTP_FROM');
+  const smtpHost = readVar('SMTP_HOST');
+  const smtpPort = Number(readVar('SMTP_PORT') || 587);
+  const smtpUser = readVar('SMTP_USER');
+  const smtpPass = readVar('SMTP_PASS');
+  const gmailUser = readVar('GMAIL_USER') || readVar('EMAIL_USER');
   const gmailAppPassword = (
-    process.env.GMAIL_APP_PASSWORD ||
-    process.env.GMAIL_PASSWORD ||
-    process.env.EMAIL_APP_PASSWORD ||
-    ''
-  )
-    .replace(/\s+/g, '')
-    .trim();
+    readVar('GMAIL_APP_PASSWORD') ||
+    readVar('GMAIL_PASSWORD') ||
+    readVar('EMAIL_APP_PASSWORD')
+  ).replace(/\s+/g, '');
 
   return {
     resendApiKey,
+    emailFrom,
+    smtpFrom,
     smtpHost,
     smtpPort,
     smtpUser,
@@ -1607,7 +1623,7 @@ app.post('/api/reports/send-email', async (req: Request, res: Response) => {
   try {
     if (providerCfg.provider === 'resend') {
       const apiKey = secrets.resendApiKey;
-      const fromAddress = (process.env.EMAIL_FROM || 'MediMitra Health <onboarding@resend.dev>').trim();
+      const fromAddress = secrets.emailFrom || 'MediMitra Health <onboarding@resend.dev>';
       const resendRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -1659,7 +1675,7 @@ app.post('/api/reports/send-email', async (req: Request, res: Response) => {
       const port = secrets.smtpPort;
       const user = secrets.smtpUser;
       const pass = secrets.smtpPass;
-      fromAddress = (process.env.SMTP_FROM || process.env.EMAIL_FROM || `MediMitra Health <${user}>`).trim();
+      fromAddress = secrets.smtpFrom || secrets.emailFrom || `MediMitra Health <${user}>`;
       transporter = nodemailer.createTransport({
         host,
         port,
@@ -1669,7 +1685,7 @@ app.post('/api/reports/send-email', async (req: Request, res: Response) => {
     } else {
       const user = secrets.gmailUser;
       const pass = secrets.gmailAppPassword;
-      fromAddress = (process.env.EMAIL_FROM || `MediMitra Health <${user}>`).trim();
+      fromAddress = secrets.emailFrom || `MediMitra Health <${user}>`;
       transporter = nodemailer.createTransport({
         host: 'smtp.gmail.com',
         port: 465,
