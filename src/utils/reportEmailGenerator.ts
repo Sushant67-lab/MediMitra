@@ -303,7 +303,8 @@ export async function sendReportEmailDirectly(
   }
 
   // 1. If server mail transport (Gmail App Password / Resend / SMTP) is configured, send directly from server
-  if (options?.serverConfigured) {
+  const serverReady = options?.serverConfigured || (await checkServerEmailConfigured());
+  if (serverReady) {
     try {
       const res = await fetch('/api/reports/send-email', {
         method: 'POST',
@@ -355,6 +356,13 @@ export async function sendReportEmailDirectly(
             sent: true,
             configured: true,
             messageId: data.messageId
+          };
+        }
+        if (data?.configured && data?.error) {
+          return {
+            sent: false,
+            configured: true,
+            error: String(data.error)
           };
         }
       }
