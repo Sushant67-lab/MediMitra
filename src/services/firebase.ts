@@ -53,6 +53,45 @@ export function clearCachedGmailAccessToken(): void {
   cachedGmailAccessToken = null;
 }
 
+let gsiLoadPromise: Promise<boolean> | null = null;
+
+export function ensureGoogleIdentityLoaded(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(false);
+  }
+  if ((window as any).google?.accounts?.oauth2?.initTokenClient) {
+    return Promise.resolve(true);
+  }
+  if (gsiLoadPromise) {
+    return gsiLoadPromise;
+  }
+  gsiLoadPromise = new Promise<boolean>((resolve) => {
+    const existing = document.querySelector('script[src*="accounts.google.com/gsi/client"]') as HTMLScriptElement | null;
+    if (existing) {
+      let checks = 0;
+      const timer = window.setInterval(() => {
+        checks += 1;
+        if ((window as any).google?.accounts?.oauth2?.initTokenClient) {
+          window.clearInterval(timer);
+          resolve(true);
+        } else if (checks >= 25) {
+          window.clearInterval(timer);
+          resolve(false);
+        }
+      }, 200);
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.onload = () => resolve(Boolean((window as any).google?.accounts?.oauth2?.initTokenClient));
+    script.onerror = () => resolve(false);
+    document.head.appendChild(script);
+  });
+  return gsiLoadPromise;
+}
+
 export async function requestGmailSendToken(
   forcePrompt: boolean = false,
   loginHint?: string

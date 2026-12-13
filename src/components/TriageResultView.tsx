@@ -32,7 +32,11 @@ import {
   geocodeAreaFallback,
   resolveAndTrackUserLocationByEmail
 } from '../services/realLocationDoctorService';
-import { saveUserLocationByEmail, saveAssessmentToFirestore } from '../services/firebase';
+import {
+  saveUserLocationByEmail,
+  saveAssessmentToFirestore,
+  ensureGoogleIdentityLoaded
+} from '../services/firebase';
 import { useLanguage } from '../context/LanguageContext';
 import { DispenseModal } from './DispenseModal';
 import { PaymentQrModal, getMedicinePrice } from './PaymentQrModal';
@@ -153,6 +157,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   const [showFullReportPreview, setShowFullReportPreview] = useState(false);
 
   useEffect(() => {
+    void ensureGoogleIdentityLoaded();
     checkServerEmailConfigured()
       .then(setServerEmailConfigured)
       .catch(() => setServerEmailConfigured(false));
