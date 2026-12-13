@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express, { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
@@ -1393,21 +1394,45 @@ function escapeHtml(val: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+function getResolvedEmailSecrets() {
+  const resendApiKey = (process.env.RESEND_API_KEY || process.env.RESEND_KEY || '').trim();
+  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const smtpPort = Number(process.env.SMTP_PORT || 587);
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').trim();
+  const gmailUser = (process.env.GMAIL_USER || process.env.EMAIL_USER || '').trim();
+  const gmailAppPassword = (
+    process.env.GMAIL_APP_PASSWORD ||
+    process.env.GMAIL_PASSWORD ||
+    process.env.EMAIL_APP_PASSWORD ||
+    ''
+  )
+    .replace(/\s+/g, '')
+    .trim();
+
+  return {
+    resendApiKey,
+    smtpHost,
+    smtpPort,
+    smtpUser,
+    smtpPass,
+    gmailUser,
+    gmailAppPassword
+  };
+}
+
 function getEmailProviderConfig(): {
   configured: boolean;
   provider: 'resend' | 'smtp' | 'gmail' | null;
 } {
-  if ((process.env.RESEND_API_KEY || '').trim()) {
+  const s = getResolvedEmailSecrets();
+  if (s.resendApiKey) {
     return { configured: true, provider: 'resend' };
   }
-  if (
-    (process.env.SMTP_HOST || '').trim() &&
-    (process.env.SMTP_USER || '').trim() &&
-    (process.env.SMTP_PASS || '').trim()
-  ) {
+  if (s.smtpHost && s.smtpUser && s.smtpPass) {
     return { configured: true, provider: 'smtp' };
   }
-  if ((process.env.GMAIL_USER || '').trim() && (process.env.GMAIL_APP_PASSWORD || '').trim()) {
+  if (s.gmailUser && s.gmailAppPassword) {
     return { configured: true, provider: 'gmail' };
   }
   return { configured: false, provider: null };
@@ -1577,9 +1602,11 @@ app.post('/api/reports/send-email', async (req: Request, res: Response) => {
 
   const attachmentName = `MediMitra_Report_${reportId}.pdf`;
 
+  const secrets = getResolvedEmailSecrets();
+
   try {
     if (providerCfg.provider === 'resend') {
-      const apiKey = (process.env.RESEND_API_KEY || '').trim();
+      const apiKey = secrets.resendApiKey;
       const fromAddress = (process.env.EMAIL_FROM || 'MediMitra Health <onboarding@resend.dev>').trim();
       const resendRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -1628,10 +1655,10 @@ app.post('/api/reports/send-email', async (req: Request, res: Response) => {
     let fromAddress: string;
 
     if (providerCfg.provider === 'smtp') {
-      const host = (process.env.SMTP_HOST || '').trim();
-      const port = Number(process.env.SMTP_PORT || 587);
-      const user = (process.env.SMTP_USER || '').trim();
-      const pass = (process.env.SMTP_PASS || '').trim();
+      const host = secrets.smtpHost;
+      const port = secrets.smtpPort;
+      const user = secrets.smtpUser;
+      const pass = secrets.smtpPass;
       fromAddress = (process.env.SMTP_FROM || process.env.EMAIL_FROM || `MediMitra Health <${user}>`).trim();
       transporter = nodemailer.createTransport({
         host,
@@ -1640,11 +1667,13 @@ app.post('/api/reports/send-email', async (req: Request, res: Response) => {
         auth: { user, pass }
       });
     } else {
-      const user = (process.env.GMAIL_USER || '').trim();
-      const pass = (process.env.GMAIL_APP_PASSWORD || '').trim();
+      const user = secrets.gmailUser;
+      const pass = secrets.gmailAppPassword;
       fromAddress = (process.env.EMAIL_FROM || `MediMitra Health <${user}>`).trim();
       transporter = nodemailer.createTransport({
-        service: 'gmail',
+        host: 'smtp.gmail.com',
+        port: 465,
+        secure: true,
         auth: { user, pass }
       });
     }

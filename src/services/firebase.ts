@@ -53,45 +53,6 @@ export function clearCachedGmailAccessToken(): void {
   cachedGmailAccessToken = null;
 }
 
-let gsiLoadPromise: Promise<boolean> | null = null;
-
-export function ensureGoogleIdentityLoaded(): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return Promise.resolve(false);
-  }
-  if ((window as any).google?.accounts?.oauth2?.initTokenClient) {
-    return Promise.resolve(true);
-  }
-  if (gsiLoadPromise) {
-    return gsiLoadPromise;
-  }
-  gsiLoadPromise = new Promise<boolean>((resolve) => {
-    const existing = document.querySelector('script[src*="accounts.google.com/gsi/client"]') as HTMLScriptElement | null;
-    if (existing) {
-      let checks = 0;
-      const timer = window.setInterval(() => {
-        checks += 1;
-        if ((window as any).google?.accounts?.oauth2?.initTokenClient) {
-          window.clearInterval(timer);
-          resolve(true);
-        } else if (checks >= 25) {
-          window.clearInterval(timer);
-          resolve(false);
-        }
-      }, 200);
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.onload = () => resolve(Boolean((window as any).google?.accounts?.oauth2?.initTokenClient));
-    script.onerror = () => resolve(false);
-    document.head.appendChild(script);
-  });
-  return gsiLoadPromise;
-}
-
 export async function requestGmailSendToken(
   forcePrompt: boolean = false,
   loginHint?: string
@@ -100,42 +61,6 @@ export async function requestGmailSendToken(
     return cachedGmailAccessToken;
   }
   const cleanHint = (loginHint || '').trim();
-  const oauth2 = typeof window !== 'undefined' ? (window as any).google?.accounts?.oauth2 : null;
-
-  if (oauth2?.initTokenClient && firebaseConfig.oAuthClientId) {
-    isGmailSigningIn = true;
-    try {
-      const token = await new Promise<string>((resolve, reject) => {
-        const tokenClient = oauth2.initTokenClient({
-          client_id: firebaseConfig.oAuthClientId,
-          scope: SCOPES.join(' '),
-          ...(cleanHint ? { hint: cleanHint } : {}),
-          callback: (resp: { access_token?: string; error?: string; error_description?: string }) => {
-            if (resp?.access_token) {
-              cachedGmailAccessToken = resp.access_token;
-              resolve(resp.access_token);
-            } else {
-              reject(
-                new Error(
-                  resp?.error_description ||
-                    resp?.error ||
-                    'Could not obtain Gmail send authorization from Google.'
-                )
-              );
-            }
-          },
-          error_callback: (err: { type?: string; message?: string }) => {
-            reject(new Error(err?.message || 'Google sign-in popup was closed or blocked.'));
-          }
-        });
-        tokenClient.requestAccessToken({ prompt: forcePrompt ? 'consent' : '' });
-      });
-      return token;
-    } finally {
-      isGmailSigningIn = false;
-    }
-  }
-
   isGmailSigningIn = true;
   try {
     const provider = new GoogleAuthProvider();
@@ -156,7 +81,7 @@ export async function requestGmailSendToken(
     if (err?.code === 'auth/unauthorized-domain') {
       const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
       throw new Error(
-        `Domain "${host}" is not allowlisted in Firebase Auth Authorized Domains for project ${firebaseConfig.projectId}. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, or configure GMAIL_USER and GMAIL_APP_PASSWORD in Secrets.`
+        `Add "${host}" in Firebase Console → ${firebaseConfig.projectId} → Authentication → Settings → Authorized domains (or add GMAIL_USER & GMAIL_APP_PASSWORD in Secrets).`
       );
     }
     throw err;

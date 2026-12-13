@@ -34,8 +34,7 @@ import {
 } from '../services/realLocationDoctorService';
 import {
   saveUserLocationByEmail,
-  saveAssessmentToFirestore,
-  ensureGoogleIdentityLoaded
+  saveAssessmentToFirestore
 } from '../services/firebase';
 import { useLanguage } from '../context/LanguageContext';
 import { DispenseModal } from './DispenseModal';
@@ -157,7 +156,6 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   const [showFullReportPreview, setShowFullReportPreview] = useState(false);
 
   useEffect(() => {
-    void ensureGoogleIdentityLoaded();
     checkServerEmailConfigured()
       .then(setServerEmailConfigured)
       .catch(() => setServerEmailConfigured(false));
