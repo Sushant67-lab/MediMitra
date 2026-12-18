@@ -43,6 +43,7 @@ interface DoctorLocatorProps {
   currentProfile: UserProfile;
   userLocation: UserLocation | null;
   onLocationUpdated: (location: UserLocation) => void;
+  isSevere?: boolean;
 }
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
@@ -148,7 +149,8 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
   preferredSpecialty,
   currentProfile,
   userLocation,
-  onLocationUpdated
+  onLocationUpdated,
+  isSevere = false
 }) => {
   const { t, language } = useLanguage();
   const ui = getAppStrings(language);
@@ -176,6 +178,7 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
   const [locationSuggestions, setLocationSuggestions] = useState<AddressSuggestionItem[]>([]);
   const [isSearchingAddress, setIsSearchingAddress] = useState<boolean>(false);
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
+  const triedSevereGpsRef = useRef<boolean>(false);
 
   useEffect(() => {
     const onQuota = () => setIsQuotaExceeded(true);
@@ -233,8 +236,15 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
   useEffect(() => {
     if (!userLocation) {
       void handleDetectLocation(false);
+    } else if (
+      isSevere &&
+      !triedSevereGpsRef.current &&
+      (userLocation.source === 'ip' || (typeof userLocation.accuracyMeters === 'number' && userLocation.accuracyMeters > 800))
+    ) {
+      triedSevereGpsRef.current = true;
+      void handleDetectLocation(true);
     }
-  }, [userLocation, handleDetectLocation]);
+  }, [userLocation, isSevere, handleDetectLocation]);
 
   // Load real verified nearby clinics, hospitals, and doctors whenever location, placesLib, or specialty changes
   useEffect(() => {
@@ -254,14 +264,17 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
             ? undefined
             : selectedSpecialty;
 
+      const tightNearby = isSevere || mapQueryType === 'emergency';
+
       const results = await fetchGooglePlacesNearbyDoctors(
         placesLib,
         activeLocation.latitude,
         activeLocation.longitude,
         {
           specialty: effectiveSpecialty,
-          severity: mapQueryType === 'emergency' ? 'emergency' : undefined,
-          radiusMeters: 12000
+          severity: tightNearby ? 'severe' : undefined,
+          radiusMeters: tightNearby ? 5000 : 8000,
+          maxDistanceKm: tightNearby ? 5 : 8
         }
       );
 
@@ -278,7 +291,7 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeLocation?.latitude, activeLocation?.longitude, placesLib, selectedSpecialty, mapQueryType]);
+  }, [activeLocation?.latitude, activeLocation?.longitude, placesLib, selectedSpecialty, mapQueryType, isSevere]);
 
   // Address Autocomplete for setting exact location tied to user's email (Google Places + OSM/Photon fallback for GitHub Pages)
   useEffect(() => {
@@ -553,11 +566,17 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
         </div>
       </div>
 
-      {/* Email-Linked Live Location Ribbon */}
-      <div className="p-4 rounded-2xl bg-teal-50/70 dark:bg-teal-950/35 border border-teal-200/90 dark:border-teal-800/70 space-y-3 text-xs">
+      {/* Email-Linked Live Location Ribbon (Green Border Highlight) */}
+      <div
+        className={`p-4 rounded-2xl space-y-3 text-xs ${
+          isSevere
+            ? 'border-2 border-emerald-500 dark:border-emerald-400 bg-emerald-50/75 dark:bg-emerald-950/35 shadow-sm ring-1 ring-emerald-500/20'
+            : 'border-2 border-emerald-500/80 dark:border-emerald-500/70 bg-emerald-50/50 dark:bg-emerald-950/30'
+        }`}
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
               <MapPin className="w-4 h-4" />
             </div>
             <div className="min-w-0 space-y-0.5">
@@ -767,10 +786,16 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
                       setOpenInfoDoctorId(doc.id);
                       setMapQueryType('doctor');
                     }}
-                    className={`p-4 rounded-2xl border transition-all cursor-pointer bg-white dark:bg-slate-900 ${
-                      isSelected
-                        ? 'border-teal-500 shadow-md ring-1 ring-teal-500 bg-teal-50/20 dark:bg-teal-950/35'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-teal-300 dark:hover:border-teal-700 shadow-xs'
+                    className={`p-4 rounded-2xl transition-all cursor-pointer bg-white dark:bg-slate-900 ${
+                      isSevere
+                        ? isSelected
+                          ? 'border-2 border-emerald-600 dark:border-emerald-300 shadow-md ring-2 ring-emerald-500/25 bg-emerald-50/30 dark:bg-emerald-950/40'
+                          : 'border-2 border-emerald-500 dark:border-emerald-400 hover:border-emerald-600 dark:hover:border-emerald-300 shadow-sm'
+                        : isSelected
+                          ? 'border-2 border-emerald-500 shadow-md ring-1 ring-emerald-500/20 bg-emerald-50/20 dark:bg-emerald-950/35'
+                          : doc.distanceKm <= 5
+                            ? 'border-2 border-emerald-500/70 dark:border-emerald-500/60 hover:border-emerald-600 shadow-xs'
+                            : 'border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 shadow-xs'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">

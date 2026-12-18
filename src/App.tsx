@@ -353,6 +353,7 @@ function MainApp() {
             currentProfile={currentProfile}
             userLocation={trackedLocation}
             onLocationUpdated={handleLocationUpdated}
+            isSevere={currentAssessment?.severity === 'severe' || currentAssessment?.severity === 'emergency'}
             preferredSpecialty={
               currentAssessment?.recommendedSpecialties?.[0] ||
               (activeSymptom === 'skin_rash'

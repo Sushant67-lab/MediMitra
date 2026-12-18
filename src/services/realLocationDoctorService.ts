@@ -64,13 +64,13 @@ export function getCurrentBrowserCoordinates(): Promise<{
         accuracyMeters: Math.round(initialPos.coords.accuracy || 0)
       };
 
-      // If already reasonably sharp (<= 150m), return immediately
-      if (!initialCoords.accuracyMeters || initialCoords.accuracyMeters <= 150) {
+      // If already sharp (<= 80m), return immediately
+      if (!initialCoords.accuracyMeters || initialCoords.accuracyMeters <= 80) {
         resolve(initialCoords);
         return;
       }
 
-      // Otherwise refine briefly via watchPosition for up to 2.5 seconds to get a sharper fix
+      // Otherwise refine briefly via watchPosition for up to 3.5 seconds to get a sharper fix
       let best = initialCoords;
       let settled = false;
       let watchId: number | null = null;
@@ -84,7 +84,7 @@ export function getCurrentBrowserCoordinates(): Promise<{
         resolve(best);
       };
 
-      const timer = window.setTimeout(finish, 2500);
+      const timer = window.setTimeout(finish, 3500);
 
       try {
         watchId = navigator.geolocation.watchPosition(
@@ -97,7 +97,7 @@ export function getCurrentBrowserCoordinates(): Promise<{
                 accuracyMeters: acc
               };
             }
-            if (acc <= 80) {
+            if (acc <= 50) {
               window.clearTimeout(timer);
               finish();
             }
@@ -204,7 +204,7 @@ export async function reverseGeocodeCoordinates(
 
   try {
     const response = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&zoom=14&addressdetails=1`,
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&zoom=18&addressdetails=1`,
       {
         headers: { 'Accept-Language': 'en' },
         signal: AbortSignal.timeout(4500)
@@ -216,7 +216,13 @@ export async function reverseGeocodeCoordinates(
       const address = data.address || {};
       const city =
         address.city || address.town || address.village || address.county || address.state_district || 'Current Area';
-      const locality = address.suburb || address.neighbourhood || address.road || address.residential || city;
+      const locality =
+        address.road ||
+        address.neighbourhood ||
+        address.suburb ||
+        address.residential ||
+        address.quarter ||
+        city;
       const state = address.state || '';
       const country = address.country || '';
       const formattedAddress = String(data.display_name || [locality, city, state, country].filter(Boolean).join(', '));
@@ -642,9 +648,27 @@ export async function fetchGooglePlacesNearbyDoctors(
     symptom?: SymptomCategory;
     severity?: string;
     radiusMeters?: number;
+    maxDistanceKm?: number;
   }
 ): Promise<Doctor[]> {
-  const radiusMeters = options?.radiusMeters || 10000;
+  const isSevereCase = options?.severity === 'severe' || options?.severity === 'emergency';
+  const primaryMaxKm = options?.maxDistanceKm || (isSevereCase ? 5 : 8);
+  const expandedMaxKm = Math.max(primaryMaxKm, isSevereCase ? 8 : 10);
+  const searchRadiusMeters = Math.min(options?.radiusMeters || primaryMaxKm * 1000, expandedMaxKm * 1000);
+
+  const filterAndSortNearby = (list: Doctor[]): Doctor[] => {
+    const sorted = [...list].sort((a, b) => a.distanceKm - b.distanceKm);
+    const strictPrimary = sorted.filter((d) => d.distanceKm <= primaryMaxKm);
+    if (strictPrimary.length >= 2) {
+      return strictPrimary;
+    }
+    const strictExpanded = sorted.filter((d) => d.distanceKm <= expandedMaxKm);
+    if (strictExpanded.length > 0) {
+      return strictExpanded;
+    }
+    // Last-resort rural safeguard: still reject anything > 15 km away
+    return sorted.filter((d) => d.distanceKm <= 15);
+  };
 
   if (placesLib?.Place) {
     const placeFields = [
@@ -668,11 +692,11 @@ export async function fetchGooglePlacesNearbyDoctors(
     const collected: Doctor[] = [];
     const seenIds: Record<string, boolean> = {};
 
-    const addPlaces = (places: google.maps.places.Place[] | undefined) => {
+    const addPlaces = (places: google.maps.places.Place[] | undefined, maxAllowedKm: number) => {
       if (!Array.isArray(places)) return;
       for (const p of places) {
         const mapped = mapGooglePlaceToDoctor(p, lat, lon, options?.specialty);
-        if (mapped && !seenIds[mapped.id]) {
+        if (mapped && mapped.distanceKm <= maxAllowedKm && !seenIds[mapped.id]) {
           seenIds[mapped.id] = true;
           collected.push(mapped);
         }
@@ -684,7 +708,7 @@ export async function fetchGooglePlacesNearbyDoctors(
         fields: placeFields,
         locationRestriction: {
           center: { lat, lng: lon },
-          radius: radiusMeters
+          radius: searchRadiusMeters
         },
         includedTypes: ['hospital', 'general_hospital', 'medical_clinic', 'doctor', 'medical_center'],
         rankPreference: placesLib.SearchNearbyRankPreference?.DISTANCE || 'DISTANCE',
@@ -699,7 +723,7 @@ export async function fetchGooglePlacesNearbyDoctors(
             fields: placeFields,
             locationBias: {
               center: { lat, lng: lon },
-              radius: radiusMeters
+              radius: searchRadiusMeters
             },
             maxResultCount: 10,
             internalUsageAttributionIds: MAPS_ATTRIBUTION_IDS
@@ -711,19 +735,41 @@ export async function fetchGooglePlacesNearbyDoctors(
 
       const [nearbyRes, textRes] = await Promise.all([nearbyPromise, textPromise]);
 
-      // Put specialty text matches first if present, then deduplicated nearby hospitals/doctors
-      addPlaces(textRes?.places);
-      addPlaces(nearbyRes?.places);
+      // Strictly discard any long-distance Places results beyond expandedMaxKm
+      addPlaces(nearbyRes?.places, expandedMaxKm);
+      addPlaces(textRes?.places, expandedMaxKm);
 
-      if (collected.length > 0) {
-        return collected.sort((a, b) => a.distanceKm - b.distanceKm);
+      const nearbyFiltered = filterAndSortNearby(collected);
+      if (nearbyFiltered.length > 0) {
+        return nearbyFiltered;
+      }
+
+      // If strict 5km returned zero, widen locationRestriction once to 8km before OSM fallback
+      if (searchRadiusMeters < 8000) {
+        const widerRes = await placesLib.Place.searchNearby({
+          fields: placeFields,
+          locationRestriction: {
+            center: { lat, lng: lon },
+            radius: 8000
+          },
+          includedTypes: ['hospital', 'general_hospital', 'medical_clinic', 'doctor', 'medical_center'],
+          rankPreference: placesLib.SearchNearbyRankPreference?.DISTANCE || 'DISTANCE',
+          maxResultCount: 15,
+          internalUsageAttributionIds: MAPS_ATTRIBUTION_IDS
+        });
+        addPlaces(widerRes?.places, 10);
+        const widerFiltered = filterAndSortNearby(collected);
+        if (widerFiltered.length > 0) {
+          return widerFiltered;
+        }
       }
     } catch (err) {
       checkQuotaError(err);
     }
   }
 
-  return fetchRealNearbyClinicsOsm(lat, lon, radiusMeters, options);
+  const osmDoctors = await fetchRealNearbyClinicsOsm(lat, lon, searchRadiusMeters, options);
+  return filterAndSortNearby(osmDoctors);
 }
 
 function classifyOsmSpecialty(name: string, amenityOrKey: string, isHospital: boolean, requestedSpecialty?: string): string {
@@ -1032,7 +1078,8 @@ export async function fetchRealNearbyClinicsOsm(
     }
   }
 
-  const maxKm = Math.max(8, Math.round(radiusMeters / 1000) + 2);
+  const isSevereCase = options?.severity === 'severe' || options?.severity === 'emergency';
+  const maxKm = isSevereCase ? 8 : Math.max(6, Math.round(radiusMeters / 1000));
 
   // If Overpass returned fewer than 4 clinics (or all mirrors timed out), supplement with Photon & Nominatim
   if (realDoctors.length < 4) {
@@ -1048,12 +1095,11 @@ export async function fetchRealNearbyClinicsOsm(
     }
   }
 
-  return realDoctors.sort((a, b) => {
-    if (options?.severity === 'emergency' && a.emergency24x7 !== b.emergency24x7) {
-      return a.emergency24x7 ? -1 : 1;
-    }
-    return a.distanceKm - b.distanceKm;
-  });
+  // Strictly keep nearby facilities sorted closest-first so long-distance doctors never appear
+  const withinRange = realDoctors.filter((d) => d.distanceKm <= maxKm);
+  const finalPool = withinRange.length > 0 ? withinRange : realDoctors.filter((d) => d.distanceKm <= 12);
+
+  return finalPool.sort((a, b) => a.distanceKm - b.distanceKm);
 }
 
 /**

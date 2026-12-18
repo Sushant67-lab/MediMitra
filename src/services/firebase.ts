@@ -80,8 +80,11 @@ export async function requestGmailSendToken(
   } catch (err: any) {
     if (err?.code === 'auth/unauthorized-domain') {
       const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      const isStaticHost = host.endsWith('.github.io');
       throw new Error(
-        `Add "${host}" in Firebase Console → ${firebaseConfig.projectId} → Authentication → Settings → Authorized domains (or add GMAIL_USER & GMAIL_APP_PASSWORD in Secrets).`
+        isStaticHost
+          ? `To send on GitHub Pages without popups, deploy apps-script/Code.gs under sushantabc122@gmail.com (VITE_APPS_SCRIPT_EMAIL_URL) or add "${host}" in Firebase Console → ${firebaseConfig.projectId} → Authentication → Settings → Authorized domains.`
+          : `Add "${host}" in Firebase Console → ${firebaseConfig.projectId} → Authentication → Settings → Authorized domains (or configure .env mail secrets).`
       );
     }
     throw err;

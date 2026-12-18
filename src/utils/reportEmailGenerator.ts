@@ -242,7 +242,16 @@ export interface DirectEmailResult {
   error?: string;
 }
 
+const APPS_SCRIPT_EMAIL_URL = (import.meta.env.VITE_APPS_SCRIPT_EMAIL_URL || '').trim();
+
+export function hasAppsScriptEmailConfig(): boolean {
+  return /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/i.test(APPS_SCRIPT_EMAIL_URL);
+}
+
 export async function checkServerEmailConfigured(): Promise<boolean> {
+  if (hasAppsScriptEmailConfig()) {
+    return true;
+  }
   try {
     const res = await fetch('/api/reports/email-config', { cache: 'no-store' });
     const ct = res.headers.get('content-type') || '';
@@ -252,6 +261,46 @@ export async function checkServerEmailConfigured(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function sendViaAppsScript(params: {
+  recipientEmail: string;
+  reportId: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+  pdfBase64?: string;
+}): Promise<DirectEmailResult> {
+  const res = await fetch(APPS_SCRIPT_EMAIL_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8'
+    },
+    body: JSON.stringify(params),
+    redirect: 'follow'
+  });
+
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = null;
+  }
+
+  if (res.ok && data?.sent) {
+    return {
+      sent: true,
+      configured: true,
+      messageId: String(data?.provider || 'apps-script')
+    };
+  }
+
+  return {
+    sent: false,
+    configured: true,
+    error: String(data?.error || 'Could not send report via Gmail Apps Script.')
+  };
 }
 
 async function sendViaGmailApi(
@@ -302,7 +351,26 @@ export async function sendReportEmailDirectly(
     pdfBase64 = undefined;
   }
 
-  // 1. If server mail transport (Gmail App Password / Resend / SMTP) is configured, send directly from server
+  // 1. If static Apps Script Gmail mailer is configured (works on GitHub Pages & Preview), send directly from owner Gmail
+  if (hasAppsScriptEmailConfig()) {
+    try {
+      const appsResult = await sendViaAppsScript({
+        recipientEmail: cleanEmail,
+        reportId,
+        subject,
+        textBody: body,
+        htmlBody,
+        pdfBase64
+      });
+      if (appsResult.sent || appsResult.error) {
+        return appsResult;
+      }
+    } catch {
+      // Fall through to server/OAuth fallback if Apps Script endpoint is temporarily unreachable
+    }
+  }
+
+  // 2. If server mail transport (Gmail App Password / Resend / SMTP) is configured, send directly from server
   const serverReady = options?.serverConfigured || (await checkServerEmailConfigured());
   if (serverReady) {
     try {

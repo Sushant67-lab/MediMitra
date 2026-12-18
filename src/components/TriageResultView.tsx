@@ -18,7 +18,8 @@ import {
   RefreshCw,
   Cpu,
   Search,
-  LocateFixed
+  LocateFixed,
+  ExternalLink
 } from 'lucide-react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
 import { TriageAssessment, UserProfile, UserLocation, Doctor, OtcMedicine } from '../types/medical';
@@ -186,6 +187,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     }>
   >([]);
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
+  const triedExactGpsRef = useRef<boolean>(false);
 
   const [reportId] = useState(() => `MM-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`);
 
@@ -245,7 +247,8 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
         specialty: displayAssessment.recommendedSpecialties?.[0],
         symptom: displayAssessment.primarySymptom,
         severity: displayAssessment.severity,
-        radiusMeters: 12000
+        radiusMeters: isSevere ? 5000 : 8000,
+        maxDistanceKm: isSevere ? 5 : 8
       });
       setRealDoctors(nearby);
     } catch {
@@ -272,9 +275,22 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
       setIsLoadingLocation(true);
       setIsLoadingClinics(true);
       try {
-        const loc =
-          activeLocation ||
-          (await resolveAndTrackUserLocationByEmail(currentProfile.email, currentProfile));
+        const needsSharpRefresh =
+          !activeLocation ||
+          ((isSevere && !triedExactGpsRef.current) &&
+            (activeLocation.source === 'ip' ||
+              (typeof activeLocation.accuracyMeters === 'number' && activeLocation.accuracyMeters > 800)));
+
+        if (isSevere && !triedExactGpsRef.current) {
+          triedExactGpsRef.current = true;
+        }
+
+        const loc = needsSharpRefresh
+          ? (await resolveAndTrackUserLocationByEmail(currentProfile.email, currentProfile, {
+              forceLiveGps: true
+            })) || activeLocation
+          : activeLocation;
+
         if (!cancelled && loc) {
           setActiveLocation(loc);
           if (onLocationUpdated && (!userLocation || loc.updatedAt !== userLocation.updatedAt)) {
@@ -287,7 +303,8 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
             specialty: displayAssessment.recommendedSpecialties?.[0],
             symptom: displayAssessment.primarySymptom,
             severity: displayAssessment.severity,
-            radiusMeters: 12000
+            radiusMeters: isSevere ? 5000 : 8000,
+            maxDistanceKm: isSevere ? 5 : 8
           });
           if (!cancelled) {
             setRealDoctors(nearby);
@@ -308,6 +325,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     };
   }, [
     needsDoctorEvaluation,
+    isSevere,
     placesLib,
     currentProfile.email,
     activeLocation?.latitude,
@@ -575,66 +593,111 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
           </div>
         </div>
 
-        {/* When condition is severe/emergency, show Recommended Doctors & Clinics immediately above fold on mobile as well as desktop */}
+        {/* When condition is severe/emergency, show exact verified location + nearby clinics/hospitals highlighted with a green border */}
         {isSevere && needsDoctorEvaluation && (
-          <div className="space-y-3 pt-1">
+          <div className="space-y-3.5 pt-1 p-4 sm:p-5 rounded-2xl border-2 border-emerald-500 dark:border-emerald-400 bg-emerald-50/35 dark:bg-emerald-950/20 shadow-xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-start gap-2 text-slate-800 dark:text-slate-100 min-w-0">
-                <Stethoscope className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-1" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {ui.recommendedDoctorsVisitTitle}
-                  </h2>
-                  <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 font-normal mt-0.5">
-                    <span className="inline-flex items-center gap-1 min-w-0">
-                      <MapPin className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                      <span className="break-words">
-                        {ui.nearLabel}:{' '}
-                        <strong className="text-slate-700 dark:text-slate-200">
-                          {isLoadingLocation ? ui.detectingLocation : detectedPlaceName || 'Allow GPS or set exact area'}
-                        </strong>
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={detectLocationAndDoctors}
-                      disabled={isLoadingLocation}
-                      className="text-[11px] text-teal-600 dark:text-teal-400 hover:text-teal-800 dark:hover:text-teal-300 font-medium inline-flex items-center gap-0.5 cursor-pointer"
-                      title={ui.refreshGpsBtn}
-                    >
-                      <RefreshCw className={`w-3 h-3 ${isLoadingLocation ? 'animate-spin' : ''}`} />
-                      <span>{isLoadingLocation ? ui.locatingText : ui.refreshGpsShort}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingArea((prev) => !prev)}
-                      className="text-[11px] text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 font-medium inline-flex items-center gap-0.5 cursor-pointer underline-offset-2 hover:underline"
-                    >
-                      <LocateFixed className="w-3 h-3 text-teal-600 dark:text-teal-400" />
-                      <span>{isEditingArea ? 'Close' : 'Set Area'}</span>
-                    </button>
-                  </div>
-                </div>
+              <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100 min-w-0 flex-wrap">
+                <Stethoscope className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {ui.recommendedDoctorsVisitTitle}
+                </h2>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
+                  Nearby Only • Closest First
+                </span>
               </div>
               <button
                 type="button"
                 onClick={onOpenDoctors}
-                className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer text-left sm:text-right shrink-0"
+                className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer text-left sm:text-right shrink-0"
               >
                 {ui.viewAllDoctorsMaps}
               </button>
             </div>
 
+            {/* Patient's Verified Exact Location Card (Green Border) */}
+            <div className="p-3.5 rounded-2xl border-2 border-emerald-500 dark:border-emerald-400 bg-white dark:bg-slate-900/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                  <MapPin className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 space-y-0.5 text-xs">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] uppercase font-bold tracking-wider text-emerald-800 dark:text-emerald-300">
+                      Patient Exact Location
+                    </span>
+                    {activeLocation?.source === 'gps' && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        Live GPS{activeLocation.accuracyMeters ? ` (±${activeLocation.accuracyMeters}m)` : ''}
+                      </span>
+                    )}
+                    {activeLocation?.source === 'autocomplete' && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        Verified Area Pin
+                      </span>
+                    )}
+                    {activeLocation?.source === 'ip' && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                        Approx. IP — Tap Refresh GPS or Set Area
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-semibold text-slate-900 dark:text-white break-words">
+                    {isLoadingLocation
+                      ? ui.detectingLocation
+                      : detectedPlaceName || 'Allow GPS or set your exact area'}
+                  </p>
+                  {activeLocation && (
+                    <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      {activeLocation.latitude.toFixed(5)}, {activeLocation.longitude.toFixed(5)}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={detectLocationAndDoctors}
+                  disabled={isLoadingLocation}
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  title={ui.refreshGpsBtn}
+                >
+                  <RefreshCw className={`w-3 h-3 ${isLoadingLocation ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingLocation ? ui.locatingText : ui.refreshGpsShort}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingArea((prev) => !prev)}
+                  className="px-2.5 py-1.5 rounded-xl border border-emerald-400 dark:border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <LocateFixed className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                  <span>{isEditingArea ? 'Close' : 'Set Exact Area'}</span>
+                </button>
+                {activeLocation && (
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${activeLocation.latitude},${activeLocation.longitude}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium text-[11px] inline-flex items-center gap-1 transition-colors"
+                  >
+                    <ExternalLink className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                    <span>Map</span>
+                  </a>
+                )}
+              </div>
+            </div>
+
             {isEditingArea && (
-              <div className="p-3 rounded-2xl bg-teal-50/70 dark:bg-teal-950/35 border border-teal-200 dark:border-teal-800/70 space-y-2">
+              <div className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 space-y-2">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={areaInput}
                     onChange={(e) => setAreaInput(e.target.value)}
-                    placeholder="Type your street, locality, pincode, or city..."
-                    className="w-full pl-9 pr-16 py-2 text-xs rounded-xl border border-teal-300 dark:border-teal-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                    placeholder="Type your exact street, locality, pincode, or city..."
+                    className="w-full pl-9 pr-16 py-2 text-xs rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
                   />
                   {isSearchingArea && (
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">
@@ -649,9 +712,9 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                         key={item.id}
                         type="button"
                         onClick={() => handleSelectAreaSuggestion(item)}
-                        className="w-full text-left px-3 py-2 hover:bg-teal-50 dark:hover:bg-teal-950/50 transition-colors cursor-pointer flex items-start gap-2"
+                        className="w-full text-left px-3 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors cursor-pointer flex items-start gap-2"
                       >
-                        <MapPin className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                        <MapPin className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                         <div className="min-w-0">
                           <span className="font-semibold text-xs text-slate-900 dark:text-white block truncate">
                             {item.mainText}
@@ -674,7 +737,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                 {[1, 2].map((idx) => (
                   <div
                     key={idx}
-                    className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 animate-pulse space-y-2.5"
+                    className="p-4 rounded-2xl border-2 border-emerald-400/60 dark:border-emerald-700 bg-white dark:bg-slate-800/60 animate-pulse space-y-2.5"
                   >
                     <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-2/3" />
                     <div className="h-3 bg-slate-100 dark:bg-slate-700 rounded w-1/2" />
@@ -683,22 +746,22 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                 ))}
               </div>
             ) : realDoctors.length === 0 ? (
-              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+              <div className="p-4 rounded-2xl border-2 border-emerald-500/70 dark:border-emerald-600 bg-white dark:bg-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
                 <span>
-                  Set your exact area or allow GPS so we can show verified clinics and hospital doctors near you.
+                  Set your exact area or tap Refresh GPS so we can show nearby clinics and hospitals within your area.
                 </span>
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setIsEditingArea(true)}
-                    className="px-3.5 py-2 rounded-xl border border-teal-300 dark:border-teal-700 bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-200 font-semibold cursor-pointer"
+                    className="px-3.5 py-2 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-50 dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 font-semibold cursor-pointer"
                   >
-                    Set Area
+                    Set Exact Area
                   </button>
                   <button
                     type="button"
                     onClick={onOpenDoctors}
-                    className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold cursor-pointer"
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
                   >
                     Open Doctor Locator
                   </button>
@@ -706,7 +769,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {realDoctors.slice(0, 4).map((doc) => {
+                {realDoctors.slice(0, 4).map((doc, idx) => {
                   const dirUrl = `https://www.google.com/maps/dir/?api=1${
                     activeLocation ? `&origin=${activeLocation.latitude},${activeLocation.longitude}` : ''
                   }&destination=${doc.latitude},${doc.longitude}${
@@ -716,13 +779,18 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                   return (
                     <div
                       key={doc.id}
-                      className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-teal-400 dark:hover:border-teal-600 transition-all flex flex-col justify-between space-y-3"
+                      className="p-4 rounded-2xl border-2 border-emerald-500 dark:border-emerald-400 bg-white dark:bg-slate-800/80 shadow-sm ring-1 ring-emerald-500/15 hover:border-emerald-600 dark:hover:border-emerald-300 transition-all flex flex-col justify-between space-y-3"
                     >
                       <div>
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
+                                {idx === 0 ? 'Closest Nearby' : 'Nearby Clinic'} • {doc.distanceKm} {ui.kmAway}
+                              </span>
+                            </div>
                             <h3 className="font-semibold text-sm text-slate-900 dark:text-white leading-snug">{doc.name}</h3>
-                            <p className="text-xs text-teal-700 dark:text-teal-400 font-medium">{doc.specialty}</p>
+                            <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">{doc.specialty}</p>
                           </div>
                           {doc.rating > 0 && (
                             <span className="text-[11px] font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 shrink-0">
@@ -731,28 +799,28 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                           )}
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 font-normal mt-1">{doc.hospital}</p>
-                        <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 flex items-start gap-1 font-normal">
-                          <MapPin className="w-3 h-3 text-slate-400 shrink-0 mt-0.5" />
-                          <span>{doc.distanceKm} {ui.kmAway} • {doc.address}</span>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-start gap-1 font-normal">
+                          <MapPin className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                          <span>{doc.address}</span>
                         </p>
                       </div>
 
-                      <div className="pt-2.5 border-t border-slate-100 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                      <div className="pt-2.5 border-t border-emerald-100 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs text-slate-600 dark:text-slate-400 font-normal leading-snug">{doc.nextAvailable}</span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <a
                             href={dirUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="px-2.5 py-1.5 rounded-xl border border-teal-200 dark:border-teal-800 hover:bg-teal-50 dark:hover:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-medium text-xs flex items-center gap-1 transition-colors"
+                            className="px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 font-medium text-xs flex items-center gap-1 transition-colors"
                           >
-                            <Navigation className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                            <Navigation className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                             <span>{ui.directionsBtn}</span>
                           </a>
                           {doc.phone && (
                             <a
                               href={`tel:${doc.phone}`}
-                              className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                             >
                               <Phone className="w-3 h-3" />
                               <span>{ui.callBtn}</span>
