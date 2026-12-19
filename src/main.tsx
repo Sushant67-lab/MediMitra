@@ -20,11 +20,14 @@ window.gm_authFailure = () => notifyQuotaExceeded('gm_authFailure');
 const origError = console.error;
 console.error = (...args: unknown[]) => {
   const msg = args.map(String).join(' ');
+  const lower = msg.toLowerCase();
+  const isFirebaseError =
+    lower.includes('firestore') || lower.includes('firebase') || lower.includes('googlecloud');
   if (
-    msg.includes('OverQuotaMapError') ||
-    msg.includes('QuotaExceededError') ||
-    msg.includes('OVER_QUERY_LIMIT') ||
-    msg.includes('RESOURCE_EXHAUSTED')
+    !isFirebaseError &&
+    (msg.includes('OverQuotaMapError') ||
+      msg.includes('OVER_QUERY_LIMIT') ||
+      (msg.includes('RESOURCE_EXHAUSTED') && lower.includes('maps')))
   ) {
     notifyQuotaExceeded(msg);
   }

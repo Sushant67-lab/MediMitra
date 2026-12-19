@@ -20,7 +20,11 @@ import {
 import fs from 'fs';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
-import { MEDICINE_STOCK_CATALOG, slugifyMedicineName } from './src/data/medicineCatalog';
+import {
+  MEDICINE_STOCK_CATALOG,
+  createDefaultStockItems,
+  slugifyMedicineName
+} from './src/data/medicineCatalog';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -196,26 +200,62 @@ function authenticateDevice(req: Request, res: Response, next: Function) {
   next();
 }
 
+let serverInventoryCache: { items: any[]; fetchedAt: number } | null = null;
+const INVENTORY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function isFirestoreQuotaError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('quota limit exceeded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('free daily read units') ||
+    msg.includes('free daily write units')
+  );
+}
+
 async function ensureServerInventoryOnStartup(): Promise<void> {
   const nowIso = new Date().toISOString();
   const existingById = new Map<string, any>();
+  let quotaHit = false;
 
   try {
     const invSnap = await getDocs(query(collection(db, 'inventory'), limit(100)));
     invSnap.docs.forEach((d) => {
       existingById.set(d.id, d.data());
     });
+    if (invSnap.docs.length > 0) {
+      serverInventoryCache = {
+        items: invSnap.docs
+          .map((d) => d.data())
+          .sort((a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99)),
+        fetchedAt: Date.now()
+      };
+    }
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      quotaHit = true;
+      serverInventoryCache = { items: createDefaultStockItems(nowIso), fetchedAt: Date.now() };
+      console.warn('[MediMitra Inventory] Firestore quota reached; serving default catalog cache.');
+      return;
+    }
     console.warn('[MediMitra Inventory] Initial read skipped:', err instanceof Error ? err.message : err);
   }
 
   let updatedCount = 0;
   for (const entry of MEDICINE_STOCK_CATALOG) {
+    if (quotaHit) break;
     const existing = existingById.get(entry.medicineId);
     const currentAvail =
       typeof existing?.availableQuantity === 'number' && Number.isFinite(existing.availableQuantity)
         ? existing.availableQuantity
         : 0;
+
+    // Skip unnecessary writes when the medicine already exists with healthy stock
+    if (existing && currentAvail >= entry.availableQuantity && existing.name === entry.name) {
+      continue;
+    }
+
     const targetQuantity = Math.max(currentAvail, entry.availableQuantity);
     const preservedDispensed =
       typeof existing?.dispensedQuantity === 'number' && Number.isFinite(existing.dispensedQuantity) && existing.dispensedQuantity >= 0
@@ -223,27 +263,41 @@ async function ensureServerInventoryOnStartup(): Promise<void> {
         : 0;
 
     try {
-      await setDoc(
-        doc(db, 'inventory', entry.medicineId),
-        {
-          medicineId: entry.medicineId,
-          name: entry.name,
-          availableQuantity: targetQuantity,
-          reservedQuantity: 0,
-          dispensedQuantity: preservedDispensed,
-          unit: entry.unit,
-          slotNumber: entry.slotNumber,
-          updatedAt: nowIso
-        },
-        { merge: true }
-      );
+      const updated = {
+        medicineId: entry.medicineId,
+        name: entry.name,
+        availableQuantity: targetQuantity,
+        reservedQuantity: 0,
+        dispensedQuantity: preservedDispensed,
+        unit: entry.unit,
+        slotNumber: entry.slotNumber,
+        updatedAt: nowIso
+      };
+      await setDoc(doc(db, 'inventory', entry.medicineId), updated, { merge: true });
+      existingById.set(entry.medicineId, updated);
       updatedCount++;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        quotaHit = true;
+        console.warn('[MediMitra Inventory] Firestore quota reached during sync; stopping further writes.');
+        break;
+      }
       console.warn(`[MediMitra Inventory] Could not sync ${entry.medicineId}:`, err instanceof Error ? err.message : err);
     }
   }
 
-  console.log(`[MediMitra Inventory] Synced ${updatedCount}/${MEDICINE_STOCK_CATALOG.length} medicine stock items on startup.`);
+  if (existingById.size > 0) {
+    serverInventoryCache = {
+      items: Array.from(existingById.values()).sort(
+        (a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99)
+      ),
+      fetchedAt: Date.now()
+    };
+  }
+
+  if (updatedCount > 0) {
+    console.log(`[MediMitra Inventory] Synced ${updatedCount}/${MEDICINE_STOCK_CATALOG.length} medicine stock items on startup.`);
+  }
 }
 
 async function decrementServerInventoryBestEffort(medicineId: string, medicineName: string, quantity: number): Promise<void> {
@@ -1183,14 +1237,24 @@ app.post('/api/device/ack', authenticateDevice, async (req: Request, res: Respon
 });
 
 app.get('/api/inventory', async (_req: Request, res: Response) => {
+  if (serverInventoryCache && Date.now() - serverInventoryCache.fetchedAt < INVENTORY_CACHE_TTL_MS) {
+    return res.json({ items: serverInventoryCache.items });
+  }
   try {
     const snap = await getDocs(query(collection(db, 'inventory'), limit(100)));
     const items = snap.docs
       .map((d) => d.data())
       .sort((a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99));
-    return res.json({ items });
+    const resolved = items.length > 0 ? items : createDefaultStockItems();
+    serverInventoryCache = { items: resolved, fetchedAt: Date.now() };
+    return res.json({ items: resolved });
   } catch (error: any) {
-    return res.status(500).json({ error: error?.message || 'Unable to load inventory.' });
+    const fallbackItems = serverInventoryCache?.items || createDefaultStockItems();
+    serverInventoryCache = { items: fallbackItems, fetchedAt: Date.now() };
+    if (!isFirestoreQuotaError(error)) {
+      console.warn('[MediMitra Inventory] Read fallback:', error?.message || error);
+    }
+    return res.json({ items: fallbackItems, cached: true });
   }
 });
 

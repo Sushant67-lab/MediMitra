@@ -710,7 +710,7 @@ export async function fetchGooglePlacesNearbyDoctors(
           center: { lat, lng: lon },
           radius: searchRadiusMeters
         },
-        includedTypes: ['hospital', 'general_hospital', 'medical_clinic', 'doctor', 'medical_center'],
+        includedTypes: ['hospital', 'medical_clinic', 'doctor'],
         rankPreference: placesLib.SearchNearbyRankPreference?.DISTANCE || 'DISTANCE',
         maxResultCount: 15,
         internalUsageAttributionIds: MAPS_ATTRIBUTION_IDS
@@ -752,7 +752,7 @@ export async function fetchGooglePlacesNearbyDoctors(
             center: { lat, lng: lon },
             radius: 8000
           },
-          includedTypes: ['hospital', 'general_hospital', 'medical_clinic', 'doctor', 'medical_center'],
+          includedTypes: ['hospital', 'medical_clinic', 'doctor'],
           rankPreference: placesLib.SearchNearbyRankPreference?.DISTANCE || 'DISTANCE',
           maxResultCount: 15,
           internalUsageAttributionIds: MAPS_ATTRIBUTION_IDS

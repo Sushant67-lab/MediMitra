@@ -332,6 +332,7 @@ export const DoctorLocator: React.FC<DoctorLocatorProps> = ({
             }
             if (items.length > 0) {
               setLocationSuggestions(items.slice(0, 5));
+              setIsSearchingAddress(false);
               return;
             }
           }

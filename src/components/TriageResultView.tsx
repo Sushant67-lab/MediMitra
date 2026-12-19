@@ -369,6 +369,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
               }));
             if (items.length > 0) {
               setAreaSuggestions(items);
+              setIsSearchingArea(false);
               return;
             }
           }

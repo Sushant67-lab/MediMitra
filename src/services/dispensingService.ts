@@ -41,19 +41,33 @@ export const DEFAULT_SERVO_CONFIG: ServoConfig = {
 };
 
 let startupInventorySyncPromise: Promise<MedicineInventory[]> | null = null;
+const STARTUP_SYNC_SESSION_KEY = 'medimitra_inventory_synced_v1';
 
 /**
- * Populate missing medicines and update all medicine quantities in Firestore /inventory
- * whenever the system starts so stock is never empty or depleted on boot.
+ * Populate missing medicines and replenish depleted medicine quantities in Firestore /inventory
+ * without burning free-tier quota on every page reload.
  */
 export async function syncInventoryOnStartup(force: boolean = false): Promise<MedicineInventory[]> {
   if (!force && startupInventorySyncPromise) {
     return startupInventorySyncPromise;
   }
 
+  if (!force) {
+    try {
+      if (sessionStorage.getItem(STARTUP_SYNC_SESSION_KEY) === '1') {
+        const cached = createDefaultStockItems();
+        startupInventorySyncPromise = Promise.resolve(cached);
+        return startupInventorySyncPromise;
+      }
+    } catch {
+      // Continue safely
+    }
+  }
+
   const runSync = async (): Promise<MedicineInventory[]> => {
     const nowIso = new Date().toISOString();
     const existingById = new Map<string, Partial<MedicineInventory>>();
+    let quotaHit = false;
 
     try {
       const q = query(collection(db, 'inventory'), limit(100));
@@ -61,8 +75,11 @@ export async function syncInventoryOnStartup(force: boolean = false): Promise<Me
       snap.docs.forEach((d) => {
         existingById.set(d.id, d.data() as Partial<MedicineInventory>);
       });
-    } catch {
-      // Fallback: continue with per-document writes below
+    } catch (error) {
+      const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+      if (msg.includes('quota') || msg.includes('resource-exhausted') || msg.includes('resource_exhausted')) {
+        quotaHit = true;
+      }
     }
 
     const syncedItems: MedicineInventory[] = [];
@@ -92,13 +109,25 @@ export async function syncInventoryOnStartup(force: boolean = false): Promise<Me
 
       syncedItems.push(updatedDoc);
 
+      if (quotaHit) continue;
+      if (existing && currentAvail >= entry.availableQuantity && existing.name === entry.name) {
+        continue;
+      }
+
       try {
         await setDoc(doc(db, 'inventory', entry.medicineId), updatedDoc, { merge: true });
       } catch (error) {
-        if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-          console.error('Firestore inventory startup sync permission warning:', entry.medicineId, error.message);
+        const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+        if (msg.includes('quota') || msg.includes('resource-exhausted') || msg.includes('resource_exhausted')) {
+          quotaHit = true;
         }
       }
+    }
+
+    try {
+      sessionStorage.setItem(STARTUP_SYNC_SESSION_KEY, '1');
+    } catch {
+      // Non-fatal storage error
     }
 
     return syncedItems;
