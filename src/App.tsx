@@ -15,6 +15,7 @@ import { AuthModal } from './components/AuthModal';
 import { Esp32HardwareGuideModal } from './components/Esp32HardwareGuideModal';
 import { Esp32PasswordModal } from './components/Esp32PasswordModal';
 import { MapsQuotaLimitModal } from './components/MapsQuotaLimitModal';
+import { LanguageSelectionModal } from './components/LanguageSelectionModal';
 import {
   UserProfile,
   UserLocation,
@@ -432,6 +433,7 @@ export default function App() {
     <ThemeProvider>
       <LanguageProvider>
         <MainApp />
+        <LanguageSelectionModal />
       </LanguageProvider>
     </ThemeProvider>
   );

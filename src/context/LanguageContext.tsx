@@ -1153,7 +1153,13 @@ interface LanguageContextType {
   setLanguage: (lang: LanguageCode) => void;
   t: Translations;
   languages: LanguageOption[];
+  isLanguageModalOpen: boolean;
+  openLanguageModal: () => void;
+  closeLanguageModal: () => void;
+  confirmLanguageSelection: (lang: LanguageCode) => void;
 }
+
+const LANGUAGE_CHOSEN_KEY = 'medimitra_language_chosen';
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
@@ -1170,7 +1176,15 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return 'en';
   });
 
-  const setLanguage = (lang: LanguageCode) => {
+  const [isLanguageModalOpen, setIsLanguageModalOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LANGUAGE_CHOSEN_KEY) !== 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const persistLanguage = (lang: LanguageCode) => {
     setLanguageState(lang);
     try {
       localStorage.setItem('medimitra_language', lang);
@@ -1179,10 +1193,49 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const markLanguageChosen = () => {
+    try {
+      localStorage.setItem(LANGUAGE_CHOSEN_KEY, 'true');
+    } catch {
+      // ignore
+    }
+  };
+
+  const setLanguage = (lang: LanguageCode) => {
+    persistLanguage(lang);
+    markLanguageChosen();
+  };
+
+  const openLanguageModal = () => {
+    setIsLanguageModalOpen(true);
+  };
+
+  const closeLanguageModal = () => {
+    markLanguageChosen();
+    setIsLanguageModalOpen(false);
+  };
+
+  const confirmLanguageSelection = (lang: LanguageCode) => {
+    persistLanguage(lang);
+    markLanguageChosen();
+    setIsLanguageModalOpen(false);
+  };
+
   const t = TRANSLATIONS[language] || TRANSLATIONS.en;
 
   return (
-    <LanguageContext.Provider value={{ language, setLanguage, t, languages: SUPPORTED_LANGUAGES }}>
+    <LanguageContext.Provider
+      value={{
+        language,
+        setLanguage,
+        t,
+        languages: SUPPORTED_LANGUAGES,
+        isLanguageModalOpen,
+        openLanguageModal,
+        closeLanguageModal,
+        confirmLanguageSelection
+      }}
+    >
       {children}
     </LanguageContext.Provider>
   );
