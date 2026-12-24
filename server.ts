@@ -25,6 +25,216 @@ import {
   createDefaultStockItems,
   slugifyMedicineName
 } from './src/data/medicineCatalog';
+import { GoogleGenAI } from '@google/genai';
+
+// Dedicated v1beta client for Gemini 3.8 TTS (realistic human-like voice guidance)
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build'
+    }
+  }
+});
+
+const TTS_LOCALE_MAP: Record<string, string> = {
+  en: 'en-IN',
+  hi: 'hi-IN',
+  hinglish: 'hi-IN',
+  mr: 'mr-IN',
+  bn: 'bn-IN',
+  ta: 'ta-IN',
+  te: 'te-IN',
+  gu: 'gu-IN'
+};
+
+const TTS_STYLE_MAP: Record<string, string> = {
+  en: 'Warm, gentle, genuinely human Indian English male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace. Do not insert pauses between clauses or sentences. No dragging, no silence gaps, and no harshness.',
+  hi: 'Warm, gentle, genuinely human Hindi male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace in Indian Hindi. Do not insert pauses between clauses or sentences. No dragging, no silence gaps, and no roughness.',
+  hinglish: 'Warm, gentle, genuinely human Indian male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace in Hinglish. Do not insert pauses between clauses or sentences. No dragging or silence gaps.',
+  mr: 'Warm, gentle, genuinely human Marathi male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace. Do not insert pauses between clauses or sentences.',
+  bn: 'Warm, gentle, genuinely human Bengali male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace. Do not insert pauses between clauses or sentences.',
+  ta: 'Warm, gentle, genuinely human Tamil male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace. Do not insert pauses between clauses or sentences.',
+  te: 'Warm, gentle, genuinely human Telugu male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace. Do not insert pauses between clauses or sentences.',
+  gu: 'Warm, gentle, genuinely human Gujarati male healthcare guide speaking smoothly in one continuous steady flow at a natural conversational pace. Do not insert pauses between clauses or sentences.'
+};
+
+/**
+ * Safely trims dead silence at the very beginning and end of a 16-bit PCM WAV file
+ * while keeping a 50ms cushion on each side so words never clip.
+ */
+function trimWavSilence(base64Wav: string): string {
+  try {
+    const buf = Buffer.from(base64Wav, 'base64');
+    if (buf.length < 44) return base64Wav;
+    if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+      return base64Wav;
+    }
+
+    const audioFormat = buf.readUInt16LE(20);
+    const numChannels = buf.readUInt16LE(22);
+    const sampleRate = buf.readUInt32LE(24);
+    const bitsPerSample = buf.readUInt16LE(34);
+    if (audioFormat !== 1 || bitsPerSample !== 16 || numChannels < 1) {
+      return base64Wav;
+    }
+
+    // Locate the 'data' chunk
+    let offset = 12;
+    let dataOffset = -1;
+    let dataSize = 0;
+    while (offset + 8 <= buf.length) {
+      const chunkId = buf.toString('ascii', offset, offset + 4);
+      const chunkSize = buf.readUInt32LE(offset + 4);
+      if (chunkId === 'data') {
+        dataOffset = offset + 8;
+        dataSize = Math.min(chunkSize, buf.length - dataOffset);
+        break;
+      }
+      offset += 8 + chunkSize;
+    }
+    if (dataOffset === -1 || dataSize < 4) return base64Wav;
+
+    const frameBytes = numChannels * 2;
+    const totalFrames = Math.floor(dataSize / frameBytes);
+    const threshold = 220; // ~0.7% full scale — catches dead silence only
+
+    let firstFrame = 0;
+    while (firstFrame < totalFrames) {
+      const pos = dataOffset + firstFrame * frameBytes;
+      let loudest = 0;
+      for (let ch = 0; ch < numChannels; ch++) {
+        loudest = Math.max(loudest, Math.abs(buf.readInt16LE(pos + ch * 2)));
+      }
+      if (loudest > threshold) break;
+      firstFrame++;
+    }
+
+    let lastFrame = totalFrames - 1;
+    while (lastFrame > firstFrame) {
+      const pos = dataOffset + lastFrame * frameBytes;
+      let loudest = 0;
+      for (let ch = 0; ch < numChannels; ch++) {
+        loudest = Math.max(loudest, Math.abs(buf.readInt16LE(pos + ch * 2)));
+      }
+      if (loudest > threshold) break;
+      lastFrame--;
+    }
+
+    const padFrames = Math.round(sampleRate * 0.02); // 20ms tight cushion
+    const startFrame = Math.max(0, firstFrame - padFrames);
+    const endFrame = Math.min(totalFrames - 1, lastFrame + padFrames);
+    if (startFrame === 0 && endFrame >= totalFrames - 1) return base64Wav;
+
+    const newDataSize = (endFrame - startFrame + 1) * frameBytes;
+    const header = Buffer.from(buf.subarray(0, dataOffset));
+    const trimmedData = buf.subarray(
+      dataOffset + startFrame * frameBytes,
+      dataOffset + (endFrame + 1) * frameBytes
+    );
+    const out = Buffer.concat([header, trimmedData]);
+    out.writeUInt32LE(out.length - 8, 4);
+    out.writeUInt32LE(newDataSize, dataOffset - 4);
+    return out.toString('base64');
+  } catch {
+    return base64Wav;
+  }
+}
+
+const MAX_TTS_CACHE_ENTRIES = 120;
+const TTS_DATA_DIR = path.resolve('.data');
+const TTS_CACHE_DIR = path.join(TTS_DATA_DIR, 'tts-cache');
+const TTS_COOLDOWN_FILE = path.join(TTS_DATA_DIR, 'tts-cooldown.json');
+const ttsAudioCache = new Map<string, { audioBase64: string; mimeType: string }>();
+const ttsInFlight = new Map<string, Promise<{ audioBase64: string; mimeType: string }>>();
+
+let ttsCooldownUntilMs = 0;
+try {
+  if (fs.existsSync(TTS_COOLDOWN_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(TTS_COOLDOWN_FILE, 'utf8'));
+    if (typeof parsed?.cooldownUntilMs === 'number' && parsed.cooldownUntilMs > Date.now()) {
+      ttsCooldownUntilMs = parsed.cooldownUntilMs;
+    }
+  }
+} catch {
+  // ignore
+}
+
+function getTtsDiskPath(cacheKey: string): string {
+  const hash = crypto.createHash('sha256').update(cacheKey).digest('hex');
+  return path.join(TTS_CACHE_DIR, `${hash}.json`);
+}
+
+function readTtsFromDisk(cacheKey: string): { audioBase64: string; mimeType: string } | null {
+  try {
+    const filePath = getTtsDiskPath(cacheKey);
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (typeof parsed?.audioBase64 === 'string' && parsed.audioBase64.length > 0) {
+      return {
+        audioBase64: parsed.audioBase64,
+        mimeType: typeof parsed.mimeType === 'string' ? parsed.mimeType : 'audio/wav'
+      };
+    }
+  } catch {
+    // ignore corrupt cache entry
+  }
+  return null;
+}
+
+function writeTtsToDisk(cacheKey: string, entry: { audioBase64: string; mimeType: string }): void {
+  try {
+    if (!fs.existsSync(TTS_CACHE_DIR)) {
+      fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
+    }
+    fs.writeFileSync(getTtsDiskPath(cacheKey), JSON.stringify(entry), 'utf8');
+  } catch {
+    // non-fatal
+  }
+}
+
+function isTtsQuotaError(err: any): boolean {
+  const status = Number(err?.status || err?.statusCode) || 0;
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    status === 429 ||
+    msg.includes('429') ||
+    msg.includes('rate limit') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted')
+  );
+}
+
+function parseRetryDelayMs(errMessage: string): number {
+  const match = errMessage.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+  if (match && (match[1] || match[2] || match[3])) {
+    const hours = Number(match[1] || 0);
+    const mins = Number(match[2] || 0);
+    const secs = Number(match[3] || 0);
+    const totalMs = (hours * 3600 + mins * 60 + secs) * 1000;
+    if (totalMs > 0) {
+      return Math.min(totalMs, 24 * 60 * 60 * 1000);
+    }
+  }
+  return 60 * 60 * 1000; // Default 1 hour cooldown
+}
+
+function setTtsCooldown(durationMs: number): void {
+  ttsCooldownUntilMs = Date.now() + durationMs;
+  try {
+    if (!fs.existsSync(TTS_DATA_DIR)) {
+      fs.mkdirSync(TTS_DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(
+      TTS_COOLDOWN_FILE,
+      JSON.stringify({ cooldownUntilMs: ttsCooldownUntilMs }),
+      'utf8'
+    );
+  } catch {
+    // non-fatal
+  }
+}
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -1789,6 +1999,158 @@ app.post('/api/reports/send-email', async (req: Request, res: Response) => {
       sent: false,
       configured: true,
       error: 'Could not deliver the email right now. Please verify the mail credentials and recipient address.'
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// REALISTIC HUMAN VOICE GUIDANCE (GEMINI 3.8 FLASH LITE TTS)
+// -------------------------------------------------------------
+app.post('/api/tts', async (req: Request, res: Response) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server.'
+      });
+    }
+
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'hi';
+    if (!rawText) {
+      return res.status(400).json({ error: 'Text is required for speech generation.' });
+    }
+
+    const text = rawText.slice(0, 650);
+    const lang = rawLang in TTS_LOCALE_MAP ? rawLang : 'hi';
+    const bcp47 = TTS_LOCALE_MAP[lang];
+    const style = TTS_STYLE_MAP[lang] || TTS_STYLE_MAP.hi;
+    const cacheKey = `${lang}:${text}`;
+
+    const cached = ttsAudioCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU position
+      ttsAudioCache.delete(cacheKey);
+      ttsAudioCache.set(cacheKey, cached);
+      return res.json({
+        audioBase64: cached.audioBase64,
+        mimeType: cached.mimeType,
+        cached: true
+      });
+    }
+
+    const diskCached = readTtsFromDisk(cacheKey);
+    if (diskCached) {
+      if (ttsAudioCache.size >= MAX_TTS_CACHE_ENTRIES) {
+        const oldestKey = ttsAudioCache.keys().next().value;
+        if (oldestKey) ttsAudioCache.delete(oldestKey);
+      }
+      ttsAudioCache.set(cacheKey, diskCached);
+      return res.json({
+        audioBase64: diskCached.audioBase64,
+        mimeType: diskCached.mimeType,
+        cached: true
+      });
+    }
+
+    // Circuit breaker: skip calling Gemini TTS while daily/rate quota cooldown is active
+    if (ttsCooldownUntilMs > Date.now()) {
+      return res.json({
+        audioBase64: null,
+        fallback: 'browser',
+        quotaLimited: true,
+        retryAt: new Date(ttsCooldownUntilMs).toISOString()
+      });
+    }
+
+    let pending = ttsInFlight.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        const interaction = await audioAi.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: [
+            {
+              type: 'text',
+              text,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style
+                }
+              ]
+            }
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                language: bcp47,
+                voice: 'Charon'
+              }
+            ]
+          },
+          store: false
+        });
+
+        const audio = interaction.output_audio;
+        if (!audio?.data) {
+          throw new Error('TTS model did not return audio data.');
+        }
+
+        const rawMime = audio.mime_type || 'audio/wav';
+        const trimmedBase64 = rawMime.includes('wav') ? trimWavSilence(audio.data) : audio.data;
+        const entry = {
+          audioBase64: trimmedBase64,
+          mimeType: rawMime
+        };
+        if (ttsAudioCache.size >= MAX_TTS_CACHE_ENTRIES) {
+          const oldestKey = ttsAudioCache.keys().next().value;
+          if (oldestKey) ttsAudioCache.delete(oldestKey);
+        }
+        ttsAudioCache.set(cacheKey, entry);
+        writeTtsToDisk(cacheKey, entry);
+        return entry;
+      })();
+      ttsInFlight.set(cacheKey, pending);
+    }
+
+    const result = await pending;
+    ttsInFlight.delete(cacheKey);
+
+    return res.json({
+      audioBase64: result.audioBase64,
+      mimeType: result.mimeType,
+      cached: false
+    });
+  } catch (err: any) {
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 650) : '';
+    const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'hi';
+    const lang = rawLang in TTS_LOCALE_MAP ? rawLang : 'hi';
+    ttsInFlight.delete(`${lang}:${rawText}`);
+
+    if (isTtsQuotaError(err)) {
+      const msg = String(err?.message || err || '');
+      const delayMs = parseRetryDelayMs(msg);
+      const alreadyCooling = ttsCooldownUntilMs > Date.now();
+      setTtsCooldown(delayMs);
+      if (!alreadyCooling) {
+        console.warn(
+          `[MediMitra TTS] Free-tier rate limit reached; using device voice fallback until ${new Date(
+            ttsCooldownUntilMs
+          ).toISOString()}.`
+        );
+      }
+      return res.json({
+        audioBase64: null,
+        fallback: 'browser',
+        quotaLimited: true,
+        retryAt: new Date(ttsCooldownUntilMs).toISOString()
+      });
+    }
+
+    const status = Number(err?.status || err?.statusCode) || 502;
+    console.error('[MediMitra TTS] Speech synthesis error:', err?.message || err);
+    return res.status(status >= 400 && status < 600 ? status : 502).json({
+      error: err?.message || 'Could not generate realistic speech audio.'
     });
   }
 });

@@ -31,6 +31,7 @@ import {
 import { resolveAndTrackUserLocationByEmail } from './services/realLocationDoctorService';
 import { syncInventoryOnStartup } from './services/dispensingService';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { GuideProvider, useGuide } from './context/GuideContext';
 import { ThemeProvider } from './context/ThemeContext';
 
 const INITIAL_PROFILE: UserProfile = {
@@ -46,7 +47,8 @@ const INITIAL_PROFILE: UserProfile = {
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
 function MainApp() {
-  const { t } = useLanguage();
+  const { t, openLanguageModal } = useLanguage();
+  const { setActiveStep } = useGuide();
 
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [isQuotaPopupOpen, setIsQuotaPopupOpen] = useState(false);
@@ -119,6 +121,27 @@ function MainApp() {
   useEffect(() => {
     void syncInventoryOnStartup();
   }, []);
+
+  // Sync the active voice guide step whenever the user navigates between authenticated screens
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (currentView === 'front') {
+      setActiveStep('front');
+    } else if (currentView === 'triage_chat') {
+      setActiveStep('triage_chat');
+    } else if (currentView === 'triage_result') {
+      const sev = currentAssessment?.severity;
+      if (sev === 'emergency' || sev === 'severe') {
+        setActiveStep('triage_result_severe');
+      } else if (sev === 'moderate') {
+        setActiveStep('triage_result_moderate');
+      } else {
+        setActiveStep('triage_result_mild');
+      }
+    } else if (currentView === 'doctors') {
+      setActiveStep('doctors');
+    }
+  }, [isAuthenticated, currentView, currentAssessment?.severity, setActiveStep]);
 
   // Listen for Google Maps Platform quota/auth failure notifications (Case A)
   useEffect(() => {
@@ -236,6 +259,8 @@ function MainApp() {
     }
     setCurrentProfile(INITIAL_PROFILE);
     setCurrentView('front');
+    setActiveStep('auth_step1');
+    openLanguageModal();
   };
 
   const handleStartTriage = (symptom: SymptomCategory, customNote?: string) => {
@@ -432,8 +457,10 @@ export default function App() {
   const appContent = (
     <ThemeProvider>
       <LanguageProvider>
-        <MainApp />
-        <LanguageSelectionModal />
+        <GuideProvider>
+          <MainApp />
+          <LanguageSelectionModal />
+        </GuideProvider>
       </LanguageProvider>
     </ThemeProvider>
   );

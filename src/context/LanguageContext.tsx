@@ -1159,8 +1159,6 @@ interface LanguageContextType {
   confirmLanguageSelection: (lang: LanguageCode) => void;
 }
 
-const LANGUAGE_CHOSEN_KEY = 'medimitra_language_chosen';
-
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -1176,13 +1174,8 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return 'en';
   });
 
-  const [isLanguageModalOpen, setIsLanguageModalOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(LANGUAGE_CHOSEN_KEY) !== 'true';
-    } catch {
-      return true;
-    }
-  });
+  // Always show the language selector popup on every app open and page refresh
+  const [isLanguageModalOpen, setIsLanguageModalOpen] = useState<boolean>(true);
 
   const persistLanguage = (lang: LanguageCode) => {
     setLanguageState(lang);
@@ -1193,17 +1186,8 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
-  const markLanguageChosen = () => {
-    try {
-      localStorage.setItem(LANGUAGE_CHOSEN_KEY, 'true');
-    } catch {
-      // ignore
-    }
-  };
-
   const setLanguage = (lang: LanguageCode) => {
     persistLanguage(lang);
-    markLanguageChosen();
   };
 
   const openLanguageModal = () => {
@@ -1211,13 +1195,11 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const closeLanguageModal = () => {
-    markLanguageChosen();
     setIsLanguageModalOpen(false);
   };
 
   const confirmLanguageSelection = (lang: LanguageCode) => {
     persistLanguage(lang);
-    markLanguageChosen();
     setIsLanguageModalOpen(false);
   };
 

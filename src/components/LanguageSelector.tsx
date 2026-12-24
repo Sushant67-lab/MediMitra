@@ -29,7 +29,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
       <button
         type="button"
         onClick={openLanguageModal}
-        className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 min-h-[36px] rounded-xl text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 ${buttonStyles}`}
+        className={`flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 min-h-[40px] sm:min-h-[36px] rounded-xl text-xs font-medium transition-all cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 ${buttonStyles}`}
         aria-expanded={isLanguageModalOpen}
         aria-haspopup="dialog"
         title={t.languageSelect}

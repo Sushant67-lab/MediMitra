@@ -38,6 +38,7 @@ import {
   saveAssessmentToFirestore
 } from '../services/firebase';
 import { useLanguage } from '../context/LanguageContext';
+import { useGuide } from '../context/GuideContext';
 import { DispenseModal } from './DispenseModal';
 import { PaymentQrModal, getMedicinePrice } from './PaymentQrModal';
 import { DispenseStatusTracker } from './DispenseStatusTracker';
@@ -70,6 +71,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   onRequestEsp32Access
 }) => {
   const { t, language } = useLanguage();
+  const { setActiveStep } = useGuide();
   const ui = getAppStrings(language);
   const placesLib = useMapsLibrary('places');
 
@@ -200,6 +202,23 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   const [dispenseQuantity, setDispenseQuantity] = useState(1);
   const [configuredServoConfig, setConfiguredServoConfig] = useState<ServoConfig | undefined>(undefined);
   const [dispenseError, setDispenseError] = useState<string | null>(null);
+
+  // Advance voice guide automatically with severity-specific guidance (severe vs moderate vs mild)
+  useEffect(() => {
+    if (activeDispenseCommand) {
+      setActiveStep('dispense_done');
+    } else if (isPaymentQrModalOpen) {
+      setActiveStep('payment_qr');
+    } else if (isDispenseModalOpen) {
+      setActiveStep('dispense_modal');
+    } else if (isSevere) {
+      setActiveStep('triage_result_severe');
+    } else if (needsDoctorEvaluation) {
+      setActiveStep('triage_result_moderate');
+    } else {
+      setActiveStep('triage_result_mild');
+    }
+  }, [activeDispenseCommand, isPaymentQrModalOpen, isDispenseModalOpen, isSevere, needsDoctorEvaluation, setActiveStep]);
 
   const handleProceedToPayment = (qty: number, sConf: ServoConfig) => {
     setDispenseError(null);

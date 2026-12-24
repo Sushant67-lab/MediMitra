@@ -22,6 +22,7 @@ import { LanguageSelector } from './LanguageSelector';
 import { ThemeToggle } from './ThemeToggle';
 import { AppDemoVideoModal } from './AppDemoVideoModal';
 import { useLanguage } from '../context/LanguageContext';
+import { useGuide } from '../context/GuideContext';
 import { getAppStrings } from '../data/appTranslations';
 import { DEMO_VIDEO_TRANSLATIONS } from '../data/demoVideoTranslations';
 import { authenticateWithEmail, authenticateWithGoogle, verifyEsp32OperatorCredentials } from '../services/firebase';
@@ -35,6 +36,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onLogin
 }) => {
   const { t, language } = useLanguage();
+  const { setActiveStep } = useGuide();
   const ui = getAppStrings(language);
   const demoVideoCopy = DEMO_VIDEO_TRANSLATIONS[language] || DEMO_VIDEO_TRANSLATIONS.en;
   const [isDemoVideoOpen, setIsDemoVideoOpen] = useState(false);
@@ -42,6 +44,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   // Step 1: Patient Demographics (Name, Age Category, Gender)
   // Step 2: Sign In / Sign Up with user email to enter checkup
   const [step, setStep] = useState<1 | 2>(1);
+
+  React.useEffect(() => {
+    setActiveStep(step === 1 ? 'auth_step1' : 'auth_step2');
+  }, [step, setActiveStep]);
 
   // Patient info states
   const [name, setName] = useState('');

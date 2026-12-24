@@ -69,25 +69,40 @@ export function resolveBestVoice(
   lang: LanguageCode
 ): { voice: SpeechSynthesisVoice | null; bcp47: string } {
   const priorities = LANGUAGE_VOICE_PRIORITY[lang] || ['en-IN', 'en-US'];
+
+  const pickBest = (list: SpeechSynthesisVoice[], exactTag: string) =>
+    [...list].sort((a, b) => {
+      const aExact = a.lang.toLowerCase() === exactTag ? 180 : 0;
+      const bExact = b.lang.toLowerCase() === exactTag ? 180 : 0;
+      const aIndia = `${a.name} ${a.voiceURI}`.toLowerCase().includes('india') ? 120 : 0;
+      const bIndia = `${b.name} ${b.voiceURI}`.toLowerCase().includes('india') ? 120 : 0;
+      return scoreVoiceQuality(b) + bExact + bIndia - (scoreVoiceQuality(a) + aExact + aIndia);
+    })[0];
+
+  // Pass 1: Strict exact locale match (so en-IN / Indian English always wins)
+  for (const tag of priorities) {
+    const lowerTag = tag.toLowerCase();
+    const exactMatches = voices.filter((v) => v.lang.toLowerCase() === lowerTag);
+    if (exactMatches.length > 0) {
+      const best = pickBest(exactMatches, lowerTag);
+      return { voice: best, bcp47: lang === 'en' ? 'en-IN' : best.lang };
+    }
+  }
+
+  // Pass 2: Language prefix fallback
   for (const tag of priorities) {
     const lowerTag = tag.toLowerCase();
     const prefix = lowerTag.split('-')[0];
     const matches = voices.filter(
-      (v) =>
-        v.lang.toLowerCase() === lowerTag ||
-        v.lang.toLowerCase().startsWith(`${prefix}-`) ||
-        v.lang.toLowerCase() === prefix
+      (v) => v.lang.toLowerCase().startsWith(`${prefix}-`) || v.lang.toLowerCase() === prefix
     );
     if (matches.length > 0) {
-      const ranked = [...matches].sort((a, b) => {
-        const aExact = a.lang.toLowerCase() === lowerTag ? 25 : 0;
-        const bExact = b.lang.toLowerCase() === lowerTag ? 25 : 0;
-        return scoreVoiceQuality(b) + bExact - (scoreVoiceQuality(a) + aExact);
-      });
-      return { voice: ranked[0], bcp47: ranked[0].lang };
+      const best = pickBest(matches, lowerTag);
+      return { voice: best, bcp47: lang === 'en' ? 'en-IN' : best.lang };
     }
   }
-  return { voice: null, bcp47: priorities[0] };
+
+  return { voice: null, bcp47: lang === 'en' ? 'en-IN' : priorities[0] };
 }
 
 /**
