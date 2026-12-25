@@ -41,6 +41,12 @@ const GuideContext = createContext<GuideContextType | undefined>(undefined);
 // Locked to Rohan (Calm Male) voice as requested
 const ROHAN_VOICE_PRESET: VoicePreset = getVoicePresetById(DEFAULT_VOICE_PRESET_ID);
 
+// Relative path works identically on AI Studio, local dev, and GitHub Pages subpaths
+const getStaticRohanAudioUrl = (relativePath: string): string => {
+  const base = (import.meta.env.BASE_URL || './').replace(/\/?$/, '/');
+  return `${base}audio/rohan/${relativePath}`;
+};
+
 const TTS_COOLDOWN_STORAGE_KEY = 'medimitra_tts_cooldown_until';
 
 const readStoredCooldown = (): number => {
@@ -323,7 +329,7 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const speakWithRohan = useCallback(
-    (text: string, lang: LanguageCode, options?: { force?: boolean }) => {
+    (text: string, lang: LanguageCode, options?: { force?: boolean; staticAudioUrl?: string }) => {
       const gentleText = softenTextForSpeech(text, lang);
       if (!gentleText) return;
       if (isMutedRef.current && !options?.force) return;
@@ -369,6 +375,23 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             });
         });
 
+      // 1. Primary path: play bundled static Rohan human MP3 (identical on GitHub Pages & AI Studio)
+      if (options?.staticAudioUrl) {
+        void (async () => {
+          const playedStatic = await playHtmlAudio(options.staticAudioUrl!);
+          if (playedStatic || speechTokenRef.current !== token) return;
+
+          const cachedUrl = ttsCacheRef.current.get(`${lang}:${gentleText}`);
+          if (cachedUrl) {
+            const playedCached = await playHtmlAudio(cachedUrl);
+            if (playedCached || speechTokenRef.current !== token) return;
+          }
+
+          playBrowserSpeechFallback(gentleText, lang, token);
+        })();
+        return;
+      }
+
       const cacheKey = `${lang}:${gentleText}`;
       const cachedUrl = ttsCacheRef.current.get(cacheKey);
       if (cachedUrl) {
@@ -409,7 +432,11 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const key = `${lang}:${step}`;
       if (!force && lastSpokenKeyRef.current === key) return;
       lastSpokenKeyRef.current = key;
-      speakWithRohan(content.voiceText, lang, { force });
+      const fileStep = step === 'triage_result' ? 'triage_result_mild' : step;
+      speakWithRohan(content.voiceText, lang, {
+        force,
+        staticAudioUrl: getStaticRohanAudioUrl(`${lang}/${fileStep}.mp3`)
+      });
     },
     [speakWithRohan]
   );
@@ -479,7 +506,10 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const speakHindiWelcome = useCallback(() => {
     if (isMutedRef.current) return;
     videoAudioStudio.unlock();
-    speakWithRohan(HINDI_LANGUAGE_WELCOME_VOICE, 'hi', { force: true });
+    speakWithRohan(HINDI_LANGUAGE_WELCOME_VOICE, 'hi', {
+      force: true,
+      staticAudioUrl: getStaticRohanAudioUrl('welcome_hi.mp3')
+    });
   }, [speakWithRohan]);
 
   const speakGuidePromptInLanguage = useCallback(
@@ -487,7 +517,10 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (isMutedRef.current) return;
       videoAudioStudio.unlock();
       const prompt = GUIDE_PROMPT_BY_LANGUAGE[lang] || GUIDE_PROMPT_BY_LANGUAGE.en;
-      speakWithRohan(prompt, lang, { force: true });
+      speakWithRohan(prompt, lang, {
+        force: true,
+        staticAudioUrl: getStaticRohanAudioUrl(`${lang}/prompt.mp3`)
+      });
     },
     [speakWithRohan]
   );
