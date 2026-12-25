@@ -126,9 +126,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         // Non-fatal storage error
       }
 
-      setTimeout(() => {
-        onLogin(user, { isEsp32Operator });
-      }, 400);
+      onLogin(user, { isEsp32Operator });
     } catch (err: any) {
       setFirebaseStatus(null);
       setErrorMessage(err?.message || ui.authGenericError);
@@ -159,9 +157,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         // Non-fatal storage error
       }
 
-      setTimeout(() => {
-        onLogin(user, { isEsp32Operator: false });
-      }, 400);
+      onLogin(user, { isEsp32Operator: false });
     } catch (err: any) {
       setFirebaseStatus(null);
       const msg = String(err?.message || '');

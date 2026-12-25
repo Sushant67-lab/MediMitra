@@ -70,6 +70,7 @@ export const LanguageSelectionModal: React.FC = () => {
     startGuide,
     speakHindiWelcome,
     speakGuidePromptInLanguage,
+    prefetchGuidePrompt,
     stopSpeech
   } = useGuide();
 
@@ -97,11 +98,8 @@ export const LanguageSelectionModal: React.FC = () => {
       if (!welcomeSpokenRef.current) {
         welcomeSpokenRef.current = true;
         clearTimers();
-        // Speak ONLY "choose the language" in Hindi with Rohan's voice (no greeting)
-        welcomeTimerRef.current = window.setTimeout(() => {
-          welcomeTimerRef.current = null;
-          speakHindiWelcome();
-        }, 50);
+        // Speak ONLY "choose the language" in Hindi immediately with Rohan's voice
+        speakHindiWelcome();
         return () => clearTimers();
       }
     } else {
@@ -134,6 +132,8 @@ export const LanguageSelectionModal: React.FC = () => {
     clearTimers();
     stopSpeech();
     setSelectedCode(code);
+    // Preload static local MP3s into RAM immediately so playback at 1s is instant (0 API calls)
+    prefetchGuidePrompt(code);
     // Wait 1 second after language selection, then say to click the Guide button in that specific language
     guidePromptTimerRef.current = window.setTimeout(() => {
       guidePromptTimerRef.current = null;
@@ -167,7 +167,7 @@ export const LanguageSelectionModal: React.FC = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          transition={{ duration: 0.12 }}
           role="dialog"
           aria-modal="true"
           aria-labelledby="language-modal-title"
@@ -176,10 +176,10 @@ export const LanguageSelectionModal: React.FC = () => {
         >
           <motion.div
             key="language-modal-panel"
-            initial={{ opacity: 0, scale: 0.96, y: 16 }}
+            initial={{ opacity: 0, scale: 0.97, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 12 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[90dvh] flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200/90 dark:border-slate-700/80 overflow-hidden"
           >

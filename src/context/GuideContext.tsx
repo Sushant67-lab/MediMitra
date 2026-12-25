@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { LanguageCode, useLanguage } from './LanguageContext';
 import {
   GUIDE_PROMPT_BY_LANGUAGE,
+  GUIDE_STEP_ORDER,
   GUIDE_TRANSLATIONS,
   GuideStepId,
   HINDI_LANGUAGE_WELCOME_VOICE
@@ -106,6 +107,8 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const ttsAbortRef = useRef<AbortController | null>(null);
   const ttsCacheRef = useRef<Map<string, string>>(new Map());
   const ttsPendingRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const staticBlobCacheRef = useRef<Map<string, string>>(new Map());
+  const staticPendingRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const ttsQuotaCooldownUntilRef = useRef<number>(readStoredCooldown());
   const speechTokenRef = useRef<number>(0);
 
@@ -127,6 +130,38 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const preloadStaticAudio = useCallback((url: string): Promise<string | null> => {
+    const cached = staticBlobCacheRef.current.get(url);
+    if (cached) return Promise.resolve(cached);
+
+    const inflight = staticPendingRef.current.get(url);
+    if (inflight) return inflight;
+
+    const req = (async () => {
+      try {
+        const res = await fetch(url, { cache: 'force-cache' });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        if (!blob || blob.size === 0) return null;
+        const objUrl = URL.createObjectURL(blob);
+        staticBlobCacheRef.current.set(url, objUrl);
+        return objUrl;
+      } catch {
+        return null;
+      } finally {
+        staticPendingRef.current.delete(url);
+      }
+    })();
+
+    staticPendingRef.current.set(url, req);
+    return req;
+  }, []);
+
+  // Preload the tiny 6KB Hindi welcome clip immediately on app start for 0ms popup audio
+  useEffect(() => {
+    void preloadStaticAudio(getStaticRohanAudioUrl('welcome_hi.mp3'));
+  }, [preloadStaticAudio]);
+
   // Revoke cached Blob URLs only on unmount
   useEffect(() => {
     return () => {
@@ -138,6 +173,14 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       });
       ttsCacheRef.current.clear();
+      staticBlobCacheRef.current.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      });
+      staticBlobCacheRef.current.clear();
     };
   }, []);
 
@@ -315,14 +358,14 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             synth.removeEventListener?.('voiceschanged', onVoices);
             runSpeak();
           }
-        }, 280);
+        }, 80);
       } else {
         runSpeak();
       }
     };
 
     if (wasActive) {
-      window.setTimeout(startWithVoices, 45);
+      window.setTimeout(startWithVoices, 0);
     } else {
       startWithVoices();
     }
@@ -375,10 +418,22 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             });
         });
 
-      // 1. Primary path: play bundled static Rohan human MP3 (identical on GitHub Pages & AI Studio)
+      // 1. Primary path: play bundled static Rohan human MP3 from RAM cache (0ms, identical on GitHub Pages & AI Studio)
       if (options?.staticAudioUrl) {
+        const staticUrl = options.staticAudioUrl;
+        const ramUrl = staticBlobCacheRef.current.get(staticUrl);
+        if (ramUrl) {
+          void playHtmlAudio(ramUrl).then((ok) => {
+            if (!ok && speechTokenRef.current === token) {
+              playBrowserSpeechFallback(gentleText, lang, token);
+            }
+          });
+          return;
+        }
+        // Stream immediately while caching in RAM for subsequent instant replays
+        void preloadStaticAudio(staticUrl);
         void (async () => {
-          const playedStatic = await playHtmlAudio(options.staticAudioUrl!);
+          const playedStatic = await playHtmlAudio(staticUrl);
           if (playedStatic || speechTokenRef.current !== token) return;
 
           const cachedUrl = ttsCacheRef.current.get(`${lang}:${gentleText}`);
@@ -421,7 +476,7 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         playBrowserSpeechFallback(gentleText, lang, token);
       })();
     },
-    [stopSpeech, fetchRealisticAudioUrl, playBrowserSpeechFallback]
+    [stopSpeech, fetchRealisticAudioUrl, playBrowserSpeechFallback, preloadStaticAudio]
   );
 
   const speakStep = useCallback(
@@ -451,7 +506,24 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (lastSpokenKeyRef.current !== key) {
       speakStep(activeStep, language, false);
     }
-  }, [isGuideActive, activeStep, language, speakStep]);
+    // Preload next 2 static local MP3 steps into RAM (zero API calls, 0ms transitions)
+    const orderIdx = GUIDE_STEP_ORDER.indexOf(activeStep);
+    if (orderIdx >= 0) {
+      const nextIds: string[] = [];
+      for (let i = 1; i <= 2; i++) {
+        const nextId = GUIDE_STEP_ORDER[orderIdx + i];
+        if (!nextId) continue;
+        if (nextId === 'triage_result') {
+          nextIds.push('triage_result_mild', 'triage_result_moderate', 'triage_result_severe');
+        } else {
+          nextIds.push(nextId);
+        }
+      }
+      nextIds.forEach((id) => {
+        void preloadStaticAudio(getStaticRohanAudioUrl(`${language}/${id}.mp3`));
+      });
+    }
+  }, [isGuideActive, activeStep, language, speakStep, preloadStaticAudio]);
 
   useEffect(() => {
     return () => {
@@ -527,10 +599,13 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const prefetchGuidePrompt = useCallback(
     (lang: LanguageCode) => {
-      const prompt = GUIDE_PROMPT_BY_LANGUAGE[lang] || GUIDE_PROMPT_BY_LANGUAGE.en;
-      void fetchRealisticAudioUrl(prompt, lang);
+      // Preload static local MP3s into RAM (0 API calls, 0 quota) so the 1s prompt & initial steps play instantly
+      void preloadStaticAudio(getStaticRohanAudioUrl(`${lang}/prompt.mp3`));
+      void preloadStaticAudio(getStaticRohanAudioUrl(`${lang}/auth_step1.mp3`));
+      void preloadStaticAudio(getStaticRohanAudioUrl(`${lang}/auth_step2.mp3`));
+      void preloadStaticAudio(getStaticRohanAudioUrl(`${lang}/front.mp3`));
     },
-    [fetchRealisticAudioUrl]
+    [preloadStaticAudio]
   );
 
   return (
