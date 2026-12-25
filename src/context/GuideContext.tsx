@@ -523,6 +523,13 @@ export const GuideProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         void preloadStaticAudio(getStaticRohanAudioUrl(`${language}/${id}.mp3`));
       });
     }
+    if (
+      activeStep === 'dispense_done' ||
+      activeStep === 'triage_result_mild' ||
+      activeStep === 'triage_result_moderate'
+    ) {
+      void preloadStaticAudio(getStaticRohanAudioUrl(`${language}/triage_result_report_only.mp3`));
+    }
   }, [isGuideActive, activeStep, language, speakStep, preloadStaticAudio]);
 
   useEffect(() => {

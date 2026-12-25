@@ -7,7 +7,7 @@ import {
   signOut as firebaseSignOut
 } from 'firebase/auth';
 import { 
-  getFirestore, 
+  initializeFirestore, 
   doc, 
   getDoc,
   getDocFromServer, 
@@ -20,8 +20,12 @@ import { UserProfile, UserLocation, TriageAssessment } from '../types/medical';
 // Initialize Firebase App
 export const app = initializeApp(firebaseConfig);
 
-// Initialize Firestore with database ID - Critical: The app requires the configured database ID
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Initialize Firestore with database ID and long-polling to avoid WebChannel stream errors in sandboxed/proxied iframes
+export const db = initializeFirestore(
+  app,
+  { experimentalForceLongPolling: true },
+  firebaseConfig.firestoreDatabaseId
+);
 
 // Initialize Auth
 export const auth = getAuth(app);

@@ -20,11 +20,13 @@ import { useModalScrollLock } from '../hooks/useModalScrollLock';
 interface DispenseStatusTrackerProps {
   command: DispensingCommand;
   onDismiss: () => void;
+  onDispenseComplete?: (command: DispensingCommand) => void;
 }
 
 export const DispenseStatusTracker: React.FC<DispenseStatusTrackerProps> = ({
   command: initialCommand,
-  onDismiss
+  onDismiss,
+  onDispenseComplete
 }) => {
   const { language } = useLanguage();
   const ui = getAppStrings(language);
@@ -38,10 +40,20 @@ export const DispenseStatusTracker: React.FC<DispenseStatusTrackerProps> = ({
   const commandStatusRef = React.useRef(initialCommand.status);
   commandStatusRef.current = command.status;
 
+  const completedNotifiedRef = React.useRef(false);
+
   useEffect(() => {
     autoDispenseTriggeredRef.current = false;
+    completedNotifiedRef.current = false;
     setCommand(initialCommand);
   }, [initialCommand.commandId]);
+
+  useEffect(() => {
+    if (command.status === 'COMPLETED' && !completedNotifiedRef.current) {
+      completedNotifiedRef.current = true;
+      onDispenseComplete?.(command);
+    }
+  }, [command, onDispenseComplete]);
 
   useEffect(() => {
     const unsubscribe = subscribeToDispensingCommand(
