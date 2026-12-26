@@ -153,16 +153,20 @@
     },
     "MedicineInventory": {
       "title": "MedicineInventory",
-      "description": "Stock inventory levels for dispenser slots",
+      "description": "Stock inventory levels and clinical metadata for dispenser slots",
       "type": "object",
       "properties": {
         "medicineId": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 100 },
+        "genericName": { "type": "string", "maxLength": 100 },
         "availableQuantity": { "type": "number" },
         "reservedQuantity": { "type": "number" },
         "dispensedQuantity": { "type": "number" },
         "unit": { "type": "string", "maxLength": 20 },
         "slotNumber": { "type": "number" },
+        "unitPriceInr": { "type": "number" },
+        "marketPriceRange": { "type": "string", "maxLength": 80 },
+        "problemCategories": { "type": "array", "items": { "type": "string", "maxLength": 40 } },
         "updatedAt": { "type": "string" }
       },
       "required": ["medicineId", "name", "availableQuantity"]

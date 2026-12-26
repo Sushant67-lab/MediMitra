@@ -41,11 +41,11 @@ export const DEFAULT_SERVO_CONFIG: ServoConfig = {
 };
 
 let startupInventorySyncPromise: Promise<MedicineInventory[]> | null = null;
-const STARTUP_SYNC_SESSION_KEY = 'medimitra_inventory_synced_v1';
+const STARTUP_SYNC_SESSION_KEY = 'medimitra_inventory_synced_v2';
 
 /**
- * Populate missing medicines and replenish depleted medicine quantities in Firestore /inventory
- * without burning free-tier quota on every page reload.
+ * Populate missing medicines, sync formulary metadata (slot, generic name, MRP, categories),
+ * and replenish only depleted (0) slots in Firestore /inventory while preserving live stock counts.
  */
 export async function syncInventoryOnStartup(force: boolean = false): Promise<MedicineInventory[]> {
   if (!force && startupInventorySyncPromise) {
@@ -90,7 +90,11 @@ export async function syncInventoryOnStartup(force: boolean = false): Promise<Me
         typeof existing?.availableQuantity === 'number' && Number.isFinite(existing.availableQuantity)
           ? existing.availableQuantity
           : 0;
-      const targetQuantity = Math.max(currentAvail, entry.availableQuantity);
+      const targetQuantity = existing && currentAvail > 0 ? currentAvail : entry.availableQuantity;
+      const preservedReserved =
+        typeof existing?.reservedQuantity === 'number' && Number.isFinite(existing.reservedQuantity) && existing.reservedQuantity >= 0
+          ? existing.reservedQuantity
+          : 0;
       const preservedDispensed =
         typeof existing?.dispensedQuantity === 'number' && Number.isFinite(existing.dispensedQuantity) && existing.dispensedQuantity >= 0
           ? existing.dispensedQuantity
@@ -99,18 +103,32 @@ export async function syncInventoryOnStartup(force: boolean = false): Promise<Me
       const updatedDoc: MedicineInventory = {
         medicineId: entry.medicineId,
         name: entry.name,
+        genericName: entry.genericName,
         availableQuantity: targetQuantity,
-        reservedQuantity: 0,
+        reservedQuantity: preservedReserved,
         dispensedQuantity: preservedDispensed,
         unit: entry.unit,
         slotNumber: entry.slotNumber,
+        unitPriceInr: entry.unitPriceInr,
+        marketPriceRange: entry.marketPriceRange,
+        problemCategories: entry.problemCategories,
         updatedAt: nowIso
       };
 
       syncedItems.push(updatedDoc);
 
       if (quotaHit) continue;
-      if (existing && currentAvail >= entry.availableQuantity && existing.name === entry.name) {
+      const metadataMatches =
+        Boolean(existing) &&
+        currentAvail > 0 &&
+        existing?.name === entry.name &&
+        existing?.genericName === entry.genericName &&
+        existing?.unit === entry.unit &&
+        existing?.slotNumber === entry.slotNumber &&
+        existing?.unitPriceInr === entry.unitPriceInr &&
+        existing?.marketPriceRange === entry.marketPriceRange &&
+        JSON.stringify(existing?.problemCategories || []) === JSON.stringify(entry.problemCategories);
+      if (metadataMatches) {
         continue;
       }
 
@@ -149,11 +167,15 @@ export async function getMedicineInventory(medicineName: string): Promise<Medici
   const fallback: MedicineInventory = {
     medicineId: medId,
     name: catalogMatch?.name || medicineName.slice(0, 100),
+    genericName: catalogMatch?.genericName || medicineName.slice(0, 100),
     availableQuantity: catalogMatch?.availableQuantity ?? 120,
     reservedQuantity: 0,
     dispensedQuantity: 0,
     unit: catalogMatch?.unit ?? 'tablets',
     slotNumber: catalogMatch?.slotNumber ?? 1,
+    unitPriceInr: catalogMatch?.unitPriceInr,
+    marketPriceRange: catalogMatch?.marketPriceRange,
+    problemCategories: catalogMatch?.problemCategories,
     updatedAt: nowIso
   };
 
@@ -162,18 +184,24 @@ export async function getMedicineInventory(medicineName: string): Promise<Medici
     if (snap.exists()) {
       const data = snap.data() as MedicineInventory;
       if (typeof data.availableQuantity === 'number' && data.availableQuantity > 0) {
-        return data;
+        return {
+          ...fallback,
+          ...data,
+          name: catalogMatch?.name || data.name,
+          genericName: catalogMatch?.genericName || data.genericName,
+          unit: catalogMatch?.unit || data.unit,
+          slotNumber: catalogMatch?.slotNumber ?? data.slotNumber,
+          unitPriceInr: catalogMatch?.unitPriceInr ?? data.unitPriceInr,
+          marketPriceRange: catalogMatch?.marketPriceRange ?? data.marketPriceRange,
+          problemCategories: catalogMatch?.problemCategories ?? data.problemCategories
+        };
       }
 
       // Auto-replenish if empty / depleted at 0
       const replenished: MedicineInventory = {
-        medicineId: medId,
-        name: data.name || fallback.name,
-        availableQuantity: fallback.availableQuantity,
-        reservedQuantity: 0,
+        ...fallback,
+        reservedQuantity: typeof data.reservedQuantity === 'number' ? data.reservedQuantity : 0,
         dispensedQuantity: typeof data.dispensedQuantity === 'number' ? data.dispensedQuantity : 0,
-        unit: data.unit || fallback.unit,
-        slotNumber: typeof data.slotNumber === 'number' ? data.slotNumber : fallback.slotNumber,
         updatedAt: nowIso
       };
       try {

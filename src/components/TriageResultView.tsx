@@ -45,6 +45,30 @@ import { DispenseStatusTracker } from './DispenseStatusTracker';
 import { Esp32HardwareGuideModal } from './Esp32HardwareGuideModal';
 import { DispensingCommand, ServoConfig } from '../types/dispensing';
 import { createLocalQrDispenseCommand } from '../services/dispensingService';
+import { getCatalogEntryByMedicineName } from '../data/medicineCatalog';
+
+const DISPENSED_STORAGE_KEY = 'medimitra_dispensed_assessments_v1';
+
+function readDispensedAssessmentIds(): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(DISPENSED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDispensedAssessmentId(id: string): void {
+  try {
+    const set = readDispensedAssessmentIds();
+    set.add(id);
+    sessionStorage.setItem(DISPENSED_STORAGE_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // Non-fatal storage error
+  }
+}
 
 interface TriageResultViewProps {
   assessment: TriageAssessment;
@@ -54,6 +78,7 @@ interface TriageResultViewProps {
   onSaveRecord: (assessment: TriageAssessment) => void;
   onOpenDoctors: () => void;
   onStartNew: () => void;
+  onMedicineDispensed?: (assessmentId: string) => void;
   canAccessEsp32?: boolean;
   onRequestEsp32Access?: (onGranted: () => void) => void;
   isSaved: boolean;
@@ -67,6 +92,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   onSaveRecord,
   onOpenDoctors,
   onStartNew,
+  onMedicineDispensed,
   canAccessEsp32 = false,
   onRequestEsp32Access
 }) => {
@@ -202,8 +228,21 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
   const [dispenseQuantity, setDispenseQuantity] = useState(1);
   const [configuredServoConfig, setConfiguredServoConfig] = useState<ServoConfig | undefined>(undefined);
   const [dispenseError, setDispenseError] = useState<string | null>(null);
+  const [hasDispensedMedicine, setHasDispensedMedicine] = useState<boolean>(() =>
+    readDispensedAssessmentIds().has(assessment.id)
+  );
 
-  // Advance voice guide automatically with severity-specific guidance (severe vs moderate vs mild)
+  useEffect(() => {
+    setHasDispensedMedicine(readDispensedAssessmentIds().has(assessment.id));
+  }, [assessment.id]);
+
+  const markDispensed = () => {
+    setHasDispensedMedicine(true);
+    saveDispensedAssessmentId(assessment.id);
+    onMedicineDispensed?.(assessment.id);
+  };
+
+  // Advance voice guide automatically with severity-specific or report-only guidance after dispense
   useEffect(() => {
     if (activeDispenseCommand) {
       setActiveStep('dispense_done');
@@ -211,6 +250,8 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
       setActiveStep('payment_qr');
     } else if (isDispenseModalOpen) {
       setActiveStep('dispense_modal');
+    } else if (hasDispensedMedicine) {
+      setActiveStep('triage_result_report_only');
     } else if (isSevere) {
       setActiveStep('triage_result_severe');
     } else if (needsDoctorEvaluation) {
@@ -218,7 +259,15 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
     } else {
       setActiveStep('triage_result_mild');
     }
-  }, [activeDispenseCommand, isPaymentQrModalOpen, isDispenseModalOpen, isSevere, needsDoctorEvaluation, setActiveStep]);
+  }, [
+    activeDispenseCommand,
+    isPaymentQrModalOpen,
+    isDispenseModalOpen,
+    hasDispensedMedicine,
+    isSevere,
+    needsDoctorEvaluation,
+    setActiveStep
+  ]);
 
   const handleProceedToPayment = (qty: number, sConf: ServoConfig) => {
     setDispenseError(null);
@@ -540,7 +589,12 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
 
   const firstOtc = displayAssessment.recommendedOtcs[0];
   const firstOtcQty = firstOtc?.preferredQuantity || 1;
-  const firstOtcTotal = firstOtc ? getMedicinePrice(firstOtc.name) * firstOtcQty : 0;
+  const firstOtcUnitPrice = firstOtc
+    ? typeof firstOtc.unitPriceInr === 'number'
+      ? firstOtc.unitPriceInr
+      : getMedicinePrice(firstOtc.name)
+    : 0;
+  const firstOtcTotal = firstOtcUnitPrice * firstOtcQty;
 
   return (
     <motion.div 
@@ -963,10 +1017,14 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
 
             <div className="space-y-3">
               {displayAssessment.recommendedOtcs.map((otc, idx) => {
-                const unitPrice = getMedicinePrice(otc.name);
+                const unitPrice =
+                  typeof otc.unitPriceInr === 'number'
+                    ? otc.unitPriceInr
+                    : getMedicinePrice(otc.name);
                 const preferredQty = otc.preferredQuantity || 1;
                 const totalPrice = unitPrice * preferredQty;
                 const unitLabel = getLocalizedUnit(otc);
+                const isHomeCareOnly = Boolean(otc.isHomeCareOnly);
 
                 return (
                   <div 
@@ -978,33 +1036,77 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-base text-slate-900 dark:text-white">{otc.name}</span>
                           <span className="text-[10px] font-semibold bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 px-2 py-0.5 rounded-md border border-transparent dark:border-teal-800">
-                            {ui.verifiedOtcBadge}
+                            {isHomeCareOnly ? 'Drug-Free Home Care' : ui.verifiedOtcBadge}
                           </span>
+                          {otc.optionNumber && (
+                            <span className="text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-md">
+                              Primary Choice #{otc.optionNumber}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{ui.categoryLabel}: {otc.category}</p>
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                          {preferredQty} {unitLabel} • ₹{totalPrice}
+                          {isHomeCareOnly ? '₹0 Home Care' : `${preferredQty} ${unitLabel} • ₹${totalPrice}`}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedMedicineForDispense(otc);
-                            setDispenseQuantity(preferredQty);
-                            setIsDispenseModalOpen(true);
-                          }}
-                          className="sm:hidden px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
-                        >
-                          <Pill className="w-3.5 h-3.5" />
-                          <span>{ui.dispenseShortBtn}</span>
-                        </button>
-                        <span className="hidden sm:inline-block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          {ui.dispenserSlot} #{idx + 1}
-                        </span>
+                        {!isHomeCareOnly && (
+                          <button
+                            type="button"
+                            disabled={hasDispensedMedicine}
+                            aria-disabled={hasDispensedMedicine}
+                            onClick={() => {
+                              if (hasDispensedMedicine) return;
+                              setSelectedMedicineForDispense(otc);
+                              setDispenseQuantity(preferredQty);
+                              setIsDispenseModalOpen(true);
+                            }}
+                            className={`sm:hidden px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors ${
+                              hasDispensedMedicine
+                                ? 'bg-slate-200 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 cursor-not-allowed opacity-85 border border-emerald-200 dark:border-emerald-800/70'
+                                : 'bg-teal-600 hover:bg-teal-700 text-white cursor-pointer'
+                            }`}
+                          >
+                            {hasDispensedMedicine ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            ) : (
+                              <Pill className="w-3.5 h-3.5" />
+                            )}
+                            <span>{hasDispensedMedicine ? ui.dispensedShortBtn : ui.dispenseShortBtn}</span>
+                          </button>
+                        )}
+                        {!isHomeCareOnly && (
+                          <span className="hidden sm:inline-block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            {ui.dispenserSlot} #{getCatalogEntryByMedicineName(otc.name)?.slotNumber ?? idx + 1}
+                          </span>
+                        )}
                       </div>
                     </div>
+
+                    {(otc.clinicalReason || otc.agePreference || otc.marketPriceRange) && (
+                      <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-teal-100 dark:border-teal-900/60 space-y-1.5 text-xs">
+                        {otc.clinicalReason && (
+                          <p className="text-teal-900 dark:text-teal-200 leading-relaxed">
+                            <strong className="text-teal-950 dark:text-teal-100">Why picked: </strong>
+                            {otc.clinicalReason}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          {otc.agePreference && (
+                            <span>
+                              <strong className="text-slate-800 dark:text-slate-200">Age fit: </strong>
+                              {otc.agePreference}
+                            </span>
+                          )}
+                          {otc.marketPriceRange && (
+                            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                              India MRP: {otc.marketPriceRange}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     <p className="text-xs text-slate-700 dark:text-slate-300 font-normal leading-relaxed">
                       <strong className="text-slate-900 dark:text-white">{ui.dosageGuideLabel}: </strong>{otc.dosageGuide}
@@ -1021,23 +1123,48 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
                     </p>
 
                     <div className="pt-3 border-t border-teal-200/60 dark:border-teal-800/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                      <div className="flex items-center gap-1.5 text-xs text-teal-800 dark:text-teal-300 font-medium">
-                        <Cpu className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-                        <span>{ui.connectedEsp32Text}</span>
-                      </div>
+                      {isHomeCareOnly ? (
+                        <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300 font-medium">
+                          <Home className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>₹0 Home Care — No Medicine Dispense Needed</span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-1.5 text-xs text-teal-800 dark:text-teal-300 font-medium">
+                            <Cpu className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                            <span>{ui.connectedEsp32Text}</span>
+                          </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedMedicineForDispense(otc);
-                          setDispenseQuantity(preferredQty);
-                          setIsDispenseModalOpen(true);
-                        }}
-                        className="w-full sm:w-auto px-6 py-3.5 sm:py-2.5 rounded-2xl sm:rounded-xl bg-teal-600 hover:bg-teal-700 active:scale-[0.98] text-white font-bold text-sm sm:text-xs flex items-center justify-center gap-2.5 transition-all shadow-md hover:shadow-lg cursor-pointer ring-2 ring-teal-500/30"
-                      >
-                        <Pill className="w-4 h-4 shrink-0" />
-                        <span>{ui.dispenseMedicineBtn} ({preferredQty} {unitLabel} • ₹{totalPrice})</span>
-                      </button>
+                          <button
+                            type="button"
+                            disabled={hasDispensedMedicine}
+                            aria-disabled={hasDispensedMedicine}
+                            onClick={() => {
+                              if (hasDispensedMedicine) return;
+                              setSelectedMedicineForDispense(otc);
+                              setDispenseQuantity(preferredQty);
+                              setIsDispenseModalOpen(true);
+                            }}
+                            className={`w-full sm:w-auto px-6 py-3.5 sm:py-2.5 rounded-2xl sm:rounded-xl font-bold text-sm sm:text-xs flex items-center justify-center gap-2.5 transition-all ${
+                              hasDispensedMedicine
+                                ? 'bg-slate-200 dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/80 cursor-not-allowed opacity-90 shadow-none'
+                                : 'bg-teal-600 hover:bg-teal-700 active:scale-[0.98] text-white shadow-md hover:shadow-lg cursor-pointer ring-2 ring-teal-500/30'
+                            }`}
+                          >
+                            {hasDispensedMedicine ? (
+                              <>
+                                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                <span>{ui.medicineDispensedBtn}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Pill className="w-4 h-4 shrink-0" />
+                                <span>{ui.dispenseMedicineBtn} ({preferredQty} {unitLabel} • ₹{totalPrice})</span>
+                              </>
+                            )}
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -1321,7 +1448,7 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
       </div>
 
       {/* Floating Sticky Dispense Action Bar for Mobile Devices */}
-      {!isSevere && firstOtc && !activeDispenseCommand && (
+      {!isSevere && firstOtc && !activeDispenseCommand && !hasDispensedMedicine && !firstOtc.isHomeCareOnly && (
         <div className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-teal-200 dark:border-teal-800 px-4 py-3 shadow-2xl flex items-center justify-between gap-3">
           <div className="truncate">
             <span className="text-[10px] text-teal-700 dark:text-teal-400 font-bold uppercase tracking-wider block">{ui.recommendedShort}</span>
@@ -1372,7 +1499,15 @@ export const TriageResultView: React.FC<TriageResultViewProps> = ({
       {activeDispenseCommand && (
         <DispenseStatusTracker
           command={activeDispenseCommand}
-          onDismiss={() => setActiveDispenseCommand(null)}
+          onDispenseComplete={() => markDispensed()}
+          onDismiss={() => {
+            if (activeDispenseCommand.status === 'COMPLETED') {
+              markDispensed();
+            }
+            setIsDispenseModalOpen(false);
+            setIsPaymentQrModalOpen(false);
+            setActiveDispenseCommand(null);
+          }}
         />
       )}
 

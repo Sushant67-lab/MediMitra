@@ -85,6 +85,8 @@ export interface AppUiStrings {
   connectedEsp32Text: string;
   dispenseMedicineBtn: string;
   dispenseShortBtn: string;
+  medicineDispensedBtn: string;
+  dispensedShortBtn: string;
   recommendedShort: string;
   simpleHomeTipsTitle: string;
   recommendedDoctorsVisitTitle: string;
@@ -366,6 +368,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'Connected to ESP32 Dispenser Unit (SG90 Servo GPIO 18)',
     dispenseMedicineBtn: 'DISPENSE PRODUCT',
     dispenseShortBtn: 'Dispense',
+    medicineDispensedBtn: 'MEDICINE DISPENSED ✓',
+    dispensedShortBtn: 'Dispensed ✓',
     recommendedShort: 'Recommended',
     simpleHomeTipsTitle: 'Simple Home Tips',
     recommendedDoctorsVisitTitle: 'Recommended Doctors & Clinics to Visit',
@@ -639,6 +643,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'ESP32 डिस्पेंसर यूनिट से जुड़ा है (SG90 सर्वो GPIO 18)',
     dispenseMedicineBtn: 'उत्पाद निकालें (DISPENSE)',
     dispenseShortBtn: 'निकालें',
+    medicineDispensedBtn: 'दवा निकल चुकी है ✓',
+    dispensedShortBtn: 'निकल चुकी ✓',
     recommendedShort: 'सुझाया गया',
     simpleHomeTipsTitle: 'आसान घरेलू उपाय',
     recommendedDoctorsVisitTitle: 'नज़दीकी डॉक्टर और क्लीनिक',
@@ -912,6 +918,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'ESP32 Dispenser Unit se connected (SG90 Servo GPIO 18)',
     dispenseMedicineBtn: 'PRODUCT DISPENSE KAREIN',
     dispenseShortBtn: 'Dispense',
+    medicineDispensedBtn: 'DAWAI DISPENSED ✓',
+    dispensedShortBtn: 'Dispensed ✓',
     recommendedShort: 'Recommended',
     simpleHomeTipsTitle: 'Aasan Gharelu Tips',
     recommendedDoctorsVisitTitle: 'Nazdeeki Doctors & Clinics',
@@ -1185,6 +1193,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'ESP32 डिस्पेंसर युनिटशी जोडलेले (SG90 सर्वो GPIO 18)',
     dispenseMedicineBtn: 'उत्पादन काढा (DISPENSE)',
     dispenseShortBtn: 'काढा',
+    medicineDispensedBtn: 'औषध दिले आहे ✓',
+    dispensedShortBtn: 'दिले आहे ✓',
     recommendedShort: 'सुचवलेले',
     simpleHomeTipsTitle: 'सोपे घरगुती उपाय',
     recommendedDoctorsVisitTitle: 'जवळचे डॉक्टर आणि दवाखाने',
@@ -1458,6 +1468,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'ESP32 ডিসপেন্সার ইউনিটের সাথে যুক্ত (SG90 সার্ভো GPIO 18)',
     dispenseMedicineBtn: 'পণ্য সংগ্রহ করুন (DISPENSE)',
     dispenseShortBtn: 'সংগ্রহ',
+    medicineDispensedBtn: 'ওষুধ দেওয়া হয়েছে ✓',
+    dispensedShortBtn: 'দেওয়া হয়েছে ✓',
     recommendedShort: 'প্রস্তাবিত',
     simpleHomeTipsTitle: 'সহজ ঘরোয়া টিপস',
     recommendedDoctorsVisitTitle: 'নিকটস্থ ডাক্তার ও ক্লিনিক',
@@ -1731,6 +1743,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'ESP32 இயந்திரத்துடன் இணைக்கப்பட்டது (SG90 சர்வோ GPIO 18)',
     dispenseMedicineBtn: 'தயாரிப்பை எடு (DISPENSE)',
     dispenseShortBtn: 'எடு',
+    medicineDispensedBtn: 'மருந்து வழங்கப்பட்டது ✓',
+    dispensedShortBtn: 'வழங்கப்பட்டது ✓',
     recommendedShort: 'பரிந்துரை',
     simpleHomeTipsTitle: 'எளிய வீட்டு குறிப்புகள்',
     recommendedDoctorsVisitTitle: 'சந்திக்க வேண்டிய மருத்துவர்கள் & கிளினிக்குகள்',
@@ -2004,6 +2018,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'ESP32 డిస్పెన్సర్ యూనిట్‌కు కనెక్ట్ చేయబడింది (SG90 సర్వో GPIO 18)',
     dispenseMedicineBtn: 'ఉత్పత్తి తీసుకోండి (DISPENSE)',
     dispenseShortBtn: 'తీసుకోండి',
+    medicineDispensedBtn: 'మందు అందించబడింది ✓',
+    dispensedShortBtn: 'అందించబడింది ✓',
     recommendedShort: 'సిఫార్సు',
     simpleHomeTipsTitle: 'ఇంటి చిట్కాలు',
     recommendedDoctorsVisitTitle: 'సంప్రదించాల్సిన వైద్యులు & క్లినిక్‌లు',
@@ -2277,6 +2293,8 @@ export const APP_UI_STRINGS: Record<LanguageCode, AppUiStrings> = {
     connectedEsp32Text: 'ESP32 ડિસ્પેન્સર યુનિટ સાથે જોડાયેલ (SG90 સર્વો GPIO 18)',
     dispenseMedicineBtn: 'ઉત્પાદન મેળવો (DISPENSE)',
     dispenseShortBtn: 'મેળવો',
+    medicineDispensedBtn: 'દવા અપાઈ ગઈ છે ✓',
+    dispensedShortBtn: 'અપાઈ ગઈ ✓',
     recommendedShort: 'ભલામણ',
     simpleHomeTipsTitle: 'સરળ ઘરેલું ઉપાય',
     recommendedDoctorsVisitTitle: 'નજીકના ડોક્ટર અને ક્લિનિક',

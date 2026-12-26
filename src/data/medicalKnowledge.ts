@@ -11,6 +11,10 @@ import {
 import { LanguageCode } from '../context/LanguageContext';
 import { QUESTION_TRANSLATIONS, QuestionId, SYMPTOM_NAMES_BY_LANG } from './triageTranslations';
 import { ASSESSMENT_TRANSLATIONS, toOtcMedicine } from './assessmentTranslations';
+import {
+  selectPrimaryMedicineFromFormulary,
+  formularyEntryToOtcMedicine
+} from './clinicalFormulary';
 
 export function getLocalizedSymptomName(symptom: SymptomCategory, lang: LanguageCode = 'en'): string {
   return SYMPTOM_NAMES_BY_LANG[lang]?.[symptom] || SYMPTOM_NAMES_BY_LANG.en[symptom] || 'General Health Issue';
@@ -420,21 +424,34 @@ export function evaluateTriage(
     }
 
     if (severity !== 'emergency') {
-      if (isPediatric && !allergicToParacetamol) {
-        otcs.push(toOtcMedicine(P.calpol250));
-      } else if (isPregnantOrNursing || allergicToNsaids || isSenior || !allergicToParacetamol) {
-        otcs.push(toOtcMedicine(P.crocin500));
-      } else {
-        otcs.push(toOtcMedicine(P.brufen400));
-      }
-      if (idxMap['q1_symptom_trigger'] === 2) {
-        otcs.push(toOtcMedicine(P.electralOrs));
+      const sel = selectPrimaryMedicineFromFormulary({
+        category: 'headache',
+        ctx,
+        answers,
+        severity
+      });
+      if (sel.entry) {
+        otcs.push(formularyEntryToOtcMedicine(sel.entry, sel.safetyNote, lang));
+      } else if (sel.safetyNote) {
+        keyObservations.push(sel.safetyNote);
       }
       homeRemedies.push(...bundle.remedies.headache);
     }
   } else if (symptom === 'cold_sneezing') {
     specialties.unshift('Ear, Nose & Throat Specialist (ENT)');
-    otcs.push(toOtcMedicine(P.cetzine10), toOtcMedicine(P.otrivinSaline));
+    if (severity !== 'emergency') {
+      const sel = selectPrimaryMedicineFromFormulary({
+        category: 'cold_sneezing',
+        ctx,
+        answers,
+        severity
+      });
+      if (sel.entry) {
+        otcs.push(formularyEntryToOtcMedicine(sel.entry, sel.safetyNote, lang));
+      } else if (sel.safetyNote) {
+        keyObservations.push(sel.safetyNote);
+      }
+    }
     homeRemedies.push(...bundle.remedies.cold_sneezing);
   } else if (symptom === 'skin_rash') {
     specialties.unshift('Consultant Dermatologist');
@@ -450,7 +467,17 @@ export function evaluateTriage(
     }
 
     if (severity !== 'emergency' && severity !== 'severe') {
-      otcs.push(toOtcMedicine(P.candidPowder), toOtcMedicine(P.caladrylLotion));
+      const sel = selectPrimaryMedicineFromFormulary({
+        category: 'skin_rash',
+        ctx,
+        answers,
+        severity
+      });
+      if (sel.entry) {
+        otcs.push(formularyEntryToOtcMedicine(sel.entry, sel.safetyNote, lang));
+      } else if (sel.safetyNote) {
+        keyObservations.push(sel.safetyNote);
+      }
       homeRemedies.push(...bundle.remedies.skin_rash);
     }
   } else if (symptom === 'small_cuts') {
@@ -462,7 +489,19 @@ export function evaluateTriage(
       whenToSeekEmergency.push(bundle.redFlags.deepCut);
     }
 
-    otcs.push(toOtcMedicine(P.betadineOintment), toOtcMedicine(P.bandAidStrips));
+    if (severity !== 'emergency' && severity !== 'severe') {
+      const sel = selectPrimaryMedicineFromFormulary({
+        category: 'small_cuts',
+        ctx,
+        answers,
+        severity
+      });
+      if (sel.entry) {
+        otcs.push(formularyEntryToOtcMedicine(sel.entry, sel.safetyNote, lang));
+      } else if (sel.safetyNote) {
+        keyObservations.push(sel.safetyNote);
+      }
+    }
     homeRemedies.push(...bundle.remedies.small_cuts);
   } else if (symptom === 'stomach_upset') {
     const stomachIdx = idxMap['q5_stomach_pattern'];
@@ -470,7 +509,19 @@ export function evaluateTriage(
       keyObservations.push(bundle.observations.frequentVomiting);
     }
 
-    otcs.push(toOtcMedicine(P.electralOrs), toOtcMedicine(P.enoPowder));
+    if (severity !== 'emergency') {
+      const sel = selectPrimaryMedicineFromFormulary({
+        category: 'stomach_upset',
+        ctx,
+        answers,
+        severity
+      });
+      if (sel.entry) {
+        otcs.push(formularyEntryToOtcMedicine(sel.entry, sel.safetyNote, lang));
+      } else if (sel.safetyNote) {
+        keyObservations.push(sel.safetyNote);
+      }
+    }
     homeRemedies.push(...bundle.remedies.stomach_upset);
   } else if (symptom === 'cough_throat') {
     specialties.unshift('Ear, Nose & Throat Specialist (ENT)');

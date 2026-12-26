@@ -51,7 +51,10 @@ export const PaymentQrModal: React.FC<PaymentQrModalProps> = ({
   const ui = getAppStrings(language);
   useModalScrollLock(isOpen);
 
-  const unitPrice = getMedicinePrice(medicine.name);
+  const unitPrice =
+    typeof medicine.unitPriceInr === 'number'
+      ? medicine.unitPriceInr
+      : getMedicinePrice(medicine.name);
   const totalAmount = unitPrice * quantity;
 
   const [transactionId, setTransactionId] = useState<string>(generateTransactionId);

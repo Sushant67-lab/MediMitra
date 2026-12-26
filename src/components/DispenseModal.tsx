@@ -175,6 +175,7 @@ export const DispenseModal: React.FC<DispenseModalProps> = ({
               {stockInfo && (
                 <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
                   {ui.slotBadge} #{stockInfo.slotNumber}
+                  {stockInfo.marketPriceRange ? ` • MRP ${stockInfo.marketPriceRange}` : ''}
                 </span>
               )}
             </div>

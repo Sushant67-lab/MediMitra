@@ -9,6 +9,7 @@ export type GuideStepId =
   | 'triage_result_mild'
   | 'triage_result_moderate'
   | 'triage_result_severe'
+  | 'triage_result_report_only'
   | 'dispense_modal'
   | 'payment_qr'
   | 'dispense_done'
@@ -126,6 +127,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         instruction: 'Your problem appears severe and needs medical attention. Please do not rely on self-medication. Tap Call or Directions on the green-bordered nearby clinic or hospital shown on this page.',
         voiceText: 'Your check-up report is ready. Please note carefully, your problem appears severe and needs a doctor. Do not rely on home medicine alone. Please look at the green-bordered nearby clinic or hospital shown on this page, and tap Call or Directions to visit them promptly. You can also send this report to your email to show the doctor.'
       },
+      triage_result_report_only: {
+        title: 'Your check-up report',
+        instruction: 'Your medicine has already been dispensed. Review your report details, send it to your email if needed, and follow the simple home remedies shown here.',
+        voiceText: 'Here is your check-up report. Your medicine has already been dispensed. You can review your report details, send it to your email, and follow the home remedies shown here.'
+      },
       dispense_modal: {
         title: 'Confirm dosage instructions',
         instruction: 'Read the safe dosage instructions carefully, tick the confirmation checkbox, and tap the button to continue to QR payment.',
@@ -203,6 +209,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         title: 'गंभीर समस्या — तुरंत डॉक्टर को दिखाएँ',
         instruction: 'आपकी समस्या गंभीर हो सकती है। केवल घरेलू दवा पर निर्भर न रहें। इस पेज पर हरे बॉर्डर में दिखाए गए नज़दीकी क्लीनिक या अस्पताल में कॉल करें या तुरंत जाएं।',
         voiceText: 'आपकी चेक-अप रिपोर्ट तैयार है। कृपया ध्यान दें, आपकी समस्या गंभीर है और इसमें डॉक्टर की जांच ज़रूरी है। केवल अपने आप दवा न लें। इस पेज पर हरे बॉर्डर में दिखाए गए नज़दीकी क्लीनिक या अस्पताल के कॉल या रास्ता देखें बटन पर दबाकर तुरंत संपर्क करें। आप अपनी रिपोर्ट ईमेल पर भी भेज सकते हैं ताकि डॉक्टर को दिखा सकें।'
+      },
+      triage_result_report_only: {
+        title: 'आपकी चेक-अप रिपोर्ट',
+        instruction: 'आपकी दवा पहले ही निकल चुकी है। आप रिपोर्ट देख सकते हैं, इसे ईमेल पर भेज सकते हैं और घरेलू उपाय अपना सकते हैं।',
+        voiceText: 'यह आपकी चेक-अप रिपोर्ट है। आपकी दवा पहले ही निकल चुकी है। आप अपनी रिपोर्ट देख सकते हैं, इसे ईमेल पर भेज सकते हैं और दिए गए घरेलू उपाय अपना सकते हैं।'
       },
       dispense_modal: {
         title: 'दवा की खुराक की पुष्टि करें',
@@ -282,6 +293,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         instruction: 'Aapki problem severe hai. Self-medication na karein. Green border waale nazdeeki clinic ya hospital ko Call karein ya Directions lein.',
         voiceText: 'Aapki report ready hai. Kripya dhyan dijiye, aapki problem severe hai aur doctor ko dikhana zaroori hai. Sirf ghar ki dawai par bharosa na karein. Is page par green border waale nazdeeki clinic ya hospital mein Call ya Directions dabakar turant contact karein.'
       },
+      triage_result_report_only: {
+        title: 'Aapki check-up report',
+        instruction: 'Aapki dawai pehle hi dispense ho chuki hai. Apni report dekhein, email par bhejein aur home remedies follow karein.',
+        voiceText: 'Yeh aapki check-up report hai. Aapki dawai pehle hi dispense ho chuki hai. Aap apni report dekh sakte hain, email par bhej sakte hain aur home remedies follow kar sakte hain.'
+      },
       dispense_modal: {
         title: 'Dosage confirm karein',
         instruction: 'Dosage instructions dhyan se padhein, checkbox par tick karein aur payment ke liye aage badhein.',
@@ -359,6 +375,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         title: 'गंभीर समस्या — लगेच डॉक्टरना दाखवा',
         instruction: 'तुमची समस्या गंभीर असू शकते. कृपया हिरव्या बॉर्डरमधील जवळच्या दवाखान्यात कॉल करा किंवा त्वरित जा.',
         voiceText: 'तुमचा अहवाल तयार आहे. कृपया लक्ष द्या, तुमची समस्या गंभीर आहे आणि डॉक्टरची तपासणी गरजेची आहे. फक्त घरगुती औषधावर अवलंबून राहू नका. या पानावरील हिरव्या बॉर्डरमधील जवळच्या दवाखान्यात कॉल करा किंवा लगेच जा.'
+      },
+      triage_result_report_only: {
+        title: 'तुमचा तपासणी अहवाल',
+        instruction: 'तुमचे औषध आधीच मिळाले आहे. अहवाल पहा, ईमेलवर पाठवा आणि घरगुती उपाय करा.',
+        voiceText: 'हा तुमचा तपासणी अहवाल आहे. तुमचे औषध आधीच मिळाले आहे. तुम्ही अहवाल पाहू शकता, ईमेलवर पाठवू शकता आणि घरगुती उपाय करू शकता.'
       },
       dispense_modal: {
         title: 'औषधाच्या मात्रेची खात्री करा',
@@ -438,6 +459,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         instruction: 'আপনার সমস্যা গুরুতর হতে পারে। সবুজ বর্ডারের নিকটস্থ ক্লিনিকে কল করুন বা দ্রুত যান।',
         voiceText: 'আপনার রিপোর্ট তৈরি। অনুগ্রহ করে খেয়াল করুন, আপনার সমস্যা গুরুতর এবং ডাক্তারের পরামর্শ জরুরি। শুধু নিজে ওষুধ খাবেন না। এই পেজে সবুজ বর্ডারে থাকা নিকটস্থ ক্লিনিকে কল করুন অথবা দ্রুত চলে যান।'
       },
+      triage_result_report_only: {
+        title: 'আপনার চেক-আপ রিপোর্ট',
+        instruction: 'আপনার ওষুধ ইতিমধ্যেই বের হয়ে গেছে। রিপোর্ট দেখুন, ইমেইলে পাঠান এবং ঘরোয়া নিয়ম মানুন।',
+        voiceText: 'এটি আপনার চেক-আপ রিপোর্ট। আপনার ওষুধ ইতিমধ্যেই বের হয়ে গেছে। আপনি রিপোর্ট দেখতে পারেন, ইমেইলে পাঠাতে পারেন এবং ঘরোয়া নিয়ম মানতে পারেন।'
+      },
       dispense_modal: {
         title: 'ওষুধের ডোজ নিশ্চিত করুন',
         instruction: 'নির্দেশনা পড়ে চেকবক্সে টিক দিন এবং QR পেমেন্টে এগিয়ে যান।',
@@ -515,6 +541,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         title: 'தீவிர பிரச்சனை — உடனே மருத்துவரை அணுகவும்',
         instruction: 'உங்கள் பிரச்சனை தீவிரமானது. பச்சை நிற எல்லை கொண்ட அருகிலுள்ள மருத்துவமனைக்கு அழைக்கவும் அல்லது உடனே செல்லவும்.',
         voiceText: 'உங்கள் அறிக்கை தயார். கவனமாகக் கேளுங்கள், உங்கள் பிரச்சனை தீவிரமானது, மருத்துவரின் ஆலோசனை அவசியம். சுயமாக மருந்து எடுக்க வேண்டாம். பச்சை நிற எல்லை கொண்ட அருகிலுள்ள மருத்துவமனைக்கு அழைக்கவும் அல்லது உடனே செல்லவும்.'
+      },
+      triage_result_report_only: {
+        title: 'உங்கள் பரிசோதனை அறிக்கை',
+        instruction: 'உங்கள் மருந்து ஏற்கனவே வழங்கப்பட்டுவிட்டது. அறிக்கையைப் பார்த்து மின்னஞ்சலில் அனுப்பி வீட்டு வைத்தியங்களைப் பின்பற்றுங்கள்.',
+        voiceText: 'இது உங்கள் பரிசோதனை அறிக்கை. உங்கள் மருந்து ஏற்கனவே வழங்கப்பட்டுவிட்டது. அறிக்கையைப் பார்த்து மின்னஞ்சலில் அனுப்பி வீட்டு வைத்தியங்களைப் பின்பற்றுங்கள்.'
       },
       dispense_modal: {
         title: 'மருந்து அளவை உறுதிப்படுத்தவும்',
@@ -594,6 +625,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         instruction: 'మీ సమస్య తీవ్రమైనది. ఆకుపచ్చ బోర్డర్ ఉన్న దగ్గరి క్లినిక్ లేదా ఆసుపత్రికి కాల్ చేయండి లేదా వెంటనే వెళ్ళండి.',
         voiceText: 'మీ రిపోర్ట్ సిద్ధంగా ఉంది. దయచేసి గమనించండి, మీ సమస్య తీవ్రమైనది మరియు డాక్టర్ పరీక్ష అవసరం. సొంతంగా మందులపై ఆధారపడకండి. ఈ పేజీలో ఆకుపచ్చ బోర్డర్ ఉన్న దగ్గరి క్లినిక్‌కు కాల్ చేయండి లేదా వెంటనే వెళ్ళండి.'
       },
+      triage_result_report_only: {
+        title: 'మీ చెక్-అప్ రిపోర్ట్',
+        instruction: 'మీ మందు ఇప్పటికే అందించబడింది. రిపోర్ట్ చూసి ఇమెయిల్‌లో పంపి ఇంటి చిట్కాలు పాటించండి.',
+        voiceText: 'ఇది మీ చెక్-అప్ రిపోర్ట్. మీ మందు ఇప్పటికే అందించబడింది. మీరు రిపోర్ట్ చూసి ఇమెయిల్‌లో పంపి ఇంటి చిట్కాలు పాటించవచ్చు.'
+      },
       dispense_modal: {
         title: 'డోసేజ్‌ను నిర్ధారించండి',
         instruction: 'సూచనలను చదివి చెక్‌బాక్స్ టిక్ చేసి QR పేమెంట్‌కు వెళ్ళండి.',
@@ -671,6 +707,11 @@ export const GUIDE_TRANSLATIONS: Record<LanguageCode, GuideLocaleBundle> = {
         title: 'ગંભીર સમસ્યા — તરત ડોક્ટરને બતાવો',
         instruction: 'તમારી સમસ્યા ગંભીર હોઈ શકે છે. લીલા બોર્ડરવાળા નજીકના ક્લિનિક પર કૉલ કરો અથવા તરત જાઓ.',
         voiceText: 'તમારો રિપોર્ટ તૈયાર છે. કૃપા કરીને ધ્યાન આપો, તમારી સમસ્યા ગંભીર છે અને ડોક્ટરને બતાવવું જરૂરી છે. જાતે દવા ન લો. આ પેજ પર લીલા બોર્ડરવાળા નજીકના ક્લિનિકમાં કૉલ કરો અથવા તરત જાઓ.'
+      },
+      triage_result_report_only: {
+        title: 'તમારો ચેક-અપ રિપોર્ટ',
+        instruction: 'તમારી દવા પહેલેથી જ મળી ગઈ છે. રિપોર્ટ જુઓ, ઈમેલ પર મોકલો અને ઘરેલું ઉપાય અપનાવો.',
+        voiceText: 'આ તમારો ચેક-અપ રિપોર્ટ છે. તમારી દવા પહેલેથી જ મળી ગઈ છે. તમે રિપોર્ટ જોઈ શકો છો, ઈમેલ પર મોકલી શકો છો અને ઘરેલું ઉપાય અપનાવી શકો છો.'
       },
       dispense_modal: {
         title: 'દવાની માત્રાની પુષ્ટિ કરો',

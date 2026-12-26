@@ -86,11 +86,18 @@ export interface TriageQuestion {
 
 export interface OtcMedicine {
   name: string;
+  genericName?: string;
   category: string;
   dosageGuide: string;
   childDosageNote?: string;
   safetyCaution: string;
   typicalUse: string;
+  clinicalReason?: string;
+  agePreference?: string;
+  marketPriceRange?: string;
+  unitPriceInr?: number;
+  optionNumber?: number;
+  isHomeCareOnly?: boolean;
   preferredQuantity?: number;
   unitLabel?: 'tablet' | 'sachet' | 'bottle' | 'tube' | 'pack';
 }

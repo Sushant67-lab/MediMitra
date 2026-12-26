@@ -22,6 +22,7 @@ import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import {
   MEDICINE_STOCK_CATALOG,
+  MEDICINE_CATALOG_IDS,
   createDefaultStockItems,
   slugifyMedicineName
 } from './src/data/medicineCatalog';
@@ -437,6 +438,7 @@ async function ensureServerInventoryOnStartup(): Promise<void> {
     if (invSnap.docs.length > 0) {
       serverInventoryCache = {
         items: invSnap.docs
+          .filter((d) => MEDICINE_CATALOG_IDS.has(d.id))
           .map((d) => d.data())
           .sort((a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99)),
         fetchedAt: Date.now()
@@ -461,12 +463,26 @@ async function ensureServerInventoryOnStartup(): Promise<void> {
         ? existing.availableQuantity
         : 0;
 
-    // Skip unnecessary writes when the medicine already exists with healthy stock
-    if (existing && currentAvail >= entry.availableQuantity && existing.name === entry.name) {
+    // Skip unnecessary writes when metadata and healthy stock already match
+    const metadataMatches =
+      Boolean(existing) &&
+      currentAvail > 0 &&
+      existing.name === entry.name &&
+      existing.genericName === entry.genericName &&
+      existing.unit === entry.unit &&
+      existing.slotNumber === entry.slotNumber &&
+      existing.unitPriceInr === entry.unitPriceInr &&
+      existing.marketPriceRange === entry.marketPriceRange &&
+      JSON.stringify(existing.problemCategories || []) === JSON.stringify(entry.problemCategories);
+    if (metadataMatches) {
       continue;
     }
 
-    const targetQuantity = Math.max(currentAvail, entry.availableQuantity);
+    const targetQuantity = existing && currentAvail > 0 ? currentAvail : entry.availableQuantity;
+    const preservedReserved =
+      typeof existing?.reservedQuantity === 'number' && Number.isFinite(existing.reservedQuantity) && existing.reservedQuantity >= 0
+        ? existing.reservedQuantity
+        : 0;
     const preservedDispensed =
       typeof existing?.dispensedQuantity === 'number' && Number.isFinite(existing.dispensedQuantity) && existing.dispensedQuantity >= 0
         ? existing.dispensedQuantity
@@ -476,11 +492,15 @@ async function ensureServerInventoryOnStartup(): Promise<void> {
       const updated = {
         medicineId: entry.medicineId,
         name: entry.name,
+        genericName: entry.genericName,
         availableQuantity: targetQuantity,
-        reservedQuantity: 0,
+        reservedQuantity: preservedReserved,
         dispensedQuantity: preservedDispensed,
         unit: entry.unit,
         slotNumber: entry.slotNumber,
+        unitPriceInr: entry.unitPriceInr,
+        marketPriceRange: entry.marketPriceRange,
+        problemCategories: entry.problemCategories,
         updatedAt: nowIso
       };
       await setDoc(doc(db, 'inventory', entry.medicineId), updated, { merge: true });
@@ -496,14 +516,30 @@ async function ensureServerInventoryOnStartup(): Promise<void> {
     }
   }
 
-  if (existingById.size > 0) {
-    serverInventoryCache = {
-      items: Array.from(existingById.values()).sort(
-        (a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99)
-      ),
-      fetchedAt: Date.now()
-    };
-  }
+  const activeItems = MEDICINE_STOCK_CATALOG.map((entry) => {
+    const data = existingById.get(entry.medicineId);
+    return (
+      data || {
+        medicineId: entry.medicineId,
+        name: entry.name,
+        genericName: entry.genericName,
+        availableQuantity: entry.availableQuantity,
+        reservedQuantity: 0,
+        dispensedQuantity: 0,
+        unit: entry.unit,
+        slotNumber: entry.slotNumber,
+        unitPriceInr: entry.unitPriceInr,
+        marketPriceRange: entry.marketPriceRange,
+        problemCategories: entry.problemCategories,
+        updatedAt: nowIso
+      }
+    );
+  }).sort((a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99));
+
+  serverInventoryCache = {
+    items: activeItems,
+    fetchedAt: Date.now()
+  };
 
   if (updatedCount > 0) {
     console.log(`[MediMitra Inventory] Synced ${updatedCount}/${MEDICINE_STOCK_CATALOG.length} medicine stock items on startup.`);
@@ -522,9 +558,11 @@ async function decrementServerInventoryBestEffort(medicineId: string, medicineNa
         typeof cur?.availableQuantity === 'number' && cur.availableQuantity > 0
           ? cur.availableQuantity
           : catalogEntry?.availableQuantity ?? 120;
+      const nextAvail = Math.max(0, curAvail - quantity);
+      const nextDispensed = (typeof cur?.dispensedQuantity === 'number' ? cur.dispensedQuantity : 0) + quantity;
       await updateDoc(invRef, {
-        availableQuantity: Math.max(0, curAvail - quantity),
-        dispensedQuantity: (typeof cur?.dispensedQuantity === 'number' ? cur.dispensedQuantity : 0) + quantity,
+        availableQuantity: nextAvail,
+        dispensedQuantity: nextDispensed,
         updatedAt: nowIso
       });
     } else {
@@ -534,48 +572,73 @@ async function decrementServerInventoryBestEffort(medicineId: string, medicineNa
         {
           medicineId,
           name: catalogEntry?.name || medicineName.slice(0, 100),
+          genericName: catalogEntry?.genericName || medicineName.slice(0, 100),
           availableQuantity: Math.max(0, baseAvail - quantity),
           reservedQuantity: 0,
           dispensedQuantity: quantity,
           unit: catalogEntry?.unit || 'tablets',
           slotNumber: catalogEntry?.slotNumber || 1,
+          unitPriceInr: catalogEntry?.unitPriceInr,
+          marketPriceRange: catalogEntry?.marketPriceRange,
+          problemCategories: catalogEntry?.problemCategories,
           updatedAt: nowIso
         },
         { merge: true }
       );
     }
+    // Invalidate cache so next GET /api/inventory reflects fresh stock
+    serverInventoryCache = null;
   } catch {
     // Non-fatal inventory decrement
   }
 }
 
 const SERVER_MEDICINE_PRICES: Record<string, number> = {
+  caffeine: 35,
+  levocetirizine: 45,
+  'liquid antacid': 145,
+  simethicone: 145,
+  naproxen: 45,
+  sumatriptan: 55,
+  dicyclomine: 25,
+  drotaverine: 55,
+  hyoscine: 35,
+  pantoprazole: 65,
+  hydrocortisone: 65,
+  fexofenadine: 165,
+  chlorpheniramine: 22,
+  mupirocin: 105,
+  framycetin: 55,
+  chlorhexidine: 55,
+  paraffin: 50,
+  petroleum: 50,
+  'steam inhalation': 0,
   dolo: 12,
-  crocin: 10,
+  crocin: 12,
   calpol: 45,
   brufen: 18,
   electral: 22,
   cetzine: 18,
-  otrivin: 55,
+  otrivin: 60,
   candid: 55,
-  caladryl: 65,
-  betadine: 45,
+  caladryl: 99,
+  betadine: 89,
   'band-aid': 30,
   bandaid: 30,
   eno: 10,
   strepsils: 35,
   clotrimazole: 55,
-  calamine: 65,
+  calamine: 99,
   powder: 30,
-  paracetamol: 10,
+  paracetamol: 12,
   cetirizine: 18,
   loratadine: 15,
   ors: 22,
   ibuprofen: 18,
   antacid: 10,
   lozenge: 35,
-  povidone: 45,
-  saline: 55,
+  povidone: 89,
+  saline: 60,
   default: 15
 };
 
@@ -1452,10 +1515,42 @@ app.get('/api/inventory', async (_req: Request, res: Response) => {
   }
   try {
     const snap = await getDocs(query(collection(db, 'inventory'), limit(100)));
-    const items = snap.docs
-      .map((d) => d.data())
-      .sort((a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99));
-    const resolved = items.length > 0 ? items : createDefaultStockItems();
+    const byId = new Map<string, any>();
+    snap.docs.forEach((d) => {
+      if (MEDICINE_CATALOG_IDS.has(d.id)) {
+        byId.set(d.id, d.data());
+      }
+    });
+    const nowIso = new Date().toISOString();
+    const resolved = MEDICINE_STOCK_CATALOG.map((entry) => {
+      const data = byId.get(entry.medicineId);
+      if (data) {
+        return {
+          ...data,
+          name: entry.name,
+          genericName: entry.genericName,
+          unit: entry.unit,
+          slotNumber: entry.slotNumber,
+          unitPriceInr: entry.unitPriceInr,
+          marketPriceRange: entry.marketPriceRange,
+          problemCategories: entry.problemCategories
+        };
+      }
+      return {
+        medicineId: entry.medicineId,
+        name: entry.name,
+        genericName: entry.genericName,
+        availableQuantity: entry.availableQuantity,
+        reservedQuantity: 0,
+        dispensedQuantity: 0,
+        unit: entry.unit,
+        slotNumber: entry.slotNumber,
+        unitPriceInr: entry.unitPriceInr,
+        marketPriceRange: entry.marketPriceRange,
+        problemCategories: entry.problemCategories,
+        updatedAt: nowIso
+      };
+    }).sort((a: any, b: any) => Number(a?.slotNumber || 99) - Number(b?.slotNumber || 99));
     serverInventoryCache = { items: resolved, fetchedAt: Date.now() };
     return res.json({ items: resolved });
   } catch (error: any) {
@@ -2165,6 +2260,55 @@ async function startServer() {
       res.sendFile(path.resolve('dist/index.html'));
     });
   } else {
+    // Serve a zero-WebSocket /@vite/client shim so Vite 8 never attempts failing WSS connections
+    // against port 24678 inside the proxied preview iframe while keeping CSS injection intact.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  if (typeof document === 'undefined') return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url) {
+  return url;
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',

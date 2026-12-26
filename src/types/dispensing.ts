@@ -41,11 +41,15 @@ export interface DispensingCommand {
 export interface MedicineInventory {
   medicineId: string;
   name: string;
+  genericName?: string;
   availableQuantity: number;
   reservedQuantity: number;
   dispensedQuantity: number;
   unit: string;
   slotNumber: number;
+  unitPriceInr?: number;
+  marketPriceRange?: string;
+  problemCategories?: string[];
   updatedAt: string;
 }
 

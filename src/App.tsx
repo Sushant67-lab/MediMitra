@@ -105,6 +105,18 @@ function MainApp() {
   const [userCustomNote, setUserCustomNote] = useState<string | undefined>(undefined);
   const [currentAssessment, setCurrentAssessment] = useState<TriageAssessment | null>(null);
   const [isAssessmentSaved, setIsAssessmentSaved] = useState<boolean>(false);
+  const [dispensedAssessmentIds, setDispensedAssessmentIds] = useState<Set<string>>(() => {
+    try {
+      const raw = sessionStorage.getItem('medimitra_dispensed_assessments_v1');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? new Set(parsed.filter((v): v is string => typeof v === 'string'))
+        : new Set();
+    } catch {
+      return new Set();
+    }
+  });
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isHardwareGuideOpen, setIsHardwareGuideOpen] = useState(false);
   const [isEsp32PasswordOpen, setIsEsp32PasswordOpen] = useState(false);
@@ -130,18 +142,22 @@ function MainApp() {
     } else if (currentView === 'triage_chat') {
       setActiveStep('triage_chat');
     } else if (currentView === 'triage_result') {
-      const sev = currentAssessment?.severity;
-      if (sev === 'emergency' || sev === 'severe') {
-        setActiveStep('triage_result_severe');
-      } else if (sev === 'moderate') {
-        setActiveStep('triage_result_moderate');
+      if (currentAssessment?.id && dispensedAssessmentIds.has(currentAssessment.id)) {
+        setActiveStep('triage_result_report_only');
       } else {
-        setActiveStep('triage_result_mild');
+        const sev = currentAssessment?.severity;
+        if (sev === 'emergency' || sev === 'severe') {
+          setActiveStep('triage_result_severe');
+        } else if (sev === 'moderate') {
+          setActiveStep('triage_result_moderate');
+        } else {
+          setActiveStep('triage_result_mild');
+        }
       }
     } else if (currentView === 'doctors') {
       setActiveStep('doctors');
     }
-  }, [isAuthenticated, currentView, currentAssessment?.severity, setActiveStep]);
+  }, [isAuthenticated, currentView, currentAssessment?.id, currentAssessment?.severity, dispensedAssessmentIds, setActiveStep]);
 
   // Listen for Google Maps Platform quota/auth failure notifications (Case A)
   useEffect(() => {
@@ -367,6 +383,14 @@ function MainApp() {
             onSaveRecord={handleSaveRecord}
             onOpenDoctors={() => setCurrentView('doctors')}
             onStartNew={() => setCurrentView('front')}
+            onMedicineDispensed={(id) => {
+              setDispensedAssessmentIds((prev) => {
+                if (prev.has(id)) return prev;
+                const next = new Set(prev);
+                next.add(id);
+                return next;
+              });
+            }}
             canAccessEsp32={isEsp32Authorized}
             onRequestEsp32Access={requestEsp32Access}
             isSaved={isAssessmentSaved}
